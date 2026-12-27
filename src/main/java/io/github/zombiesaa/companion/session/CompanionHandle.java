@@ -2,9 +2,14 @@ package io.github.zombiesaa.companion.session;
 
 import io.github.zombiesaa.companion.model.CompanionAbility;
 import io.github.zombiesaa.companion.model.CompanionTier;
+import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.entity.Player;
 
+import java.util.Collection;
 import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 
 /** Runtime state for one spawned companion. */
@@ -31,6 +36,31 @@ public final class CompanionHandle {
     private long lastKillAtMillis;
     private long lastMoveAtMillis;
     private String lastAction = "idle";
+    private long lastSawTargetAtMillis;
+    private org.bukkit.Location orderLocation;
+    private String orderType;
+    private long orderUntilMillis;
+    private int orderRound = -1;
+    private boolean followToggle;
+    private int saveOneRound = -1;
+    private float scanTargetYaw;
+    private long scanHoldUntilMillis;
+    private boolean scanInitialized;
+    private long blockUntilMillis;
+    private long blockCooldownUntilMillis;
+    private boolean sawShoppingSpree;
+    private String stage = "前期发育";
+    private String lastAnnouncedStage = "";
+    private long lastAnnounceAtMillis;
+    private int lastLateRefillRound = -1;
+    private Location committedHuntGoal;
+    private UUID committedHuntTargetId;
+    private long huntCommitUntilMillis;
+    private final Map<UUID, RememberedPowerUp> rememberedPowerUps = new HashMap<>();
+
+    public record RememberedPowerUp(UUID entityId, Location location, Material material,
+                                    long firstSeenAtMillis) {
+    }
 
     public CompanionHandle(final int slot, final String name, final Player player,
                            final Object containerHandle, final UUID ownerId,
@@ -207,5 +237,172 @@ public final class CompanionHandle {
 
     public void setLastAction(final String lastAction) {
         this.lastAction = lastAction;
+    }
+
+    public long lastSawTargetAtMillis() {
+        return lastSawTargetAtMillis;
+    }
+
+    public void setLastSawTargetAtMillis(final long value) {
+        this.lastSawTargetAtMillis = value;
+    }
+
+    public org.bukkit.Location orderLocation() {
+        return orderLocation;
+    }
+
+    public String orderType() {
+        return orderType;
+    }
+
+    public long orderUntilMillis() {
+        return orderUntilMillis;
+    }
+
+    public int orderRound() {
+        return orderRound;
+    }
+
+    public void setOrder(final String type, final org.bukkit.Location location,
+                         final long untilMillis, final int round) {
+        this.orderType = type;
+        this.orderLocation = location == null ? null : location.clone();
+        this.orderUntilMillis = untilMillis;
+        this.orderRound = round;
+    }
+
+    public void clearOrder() {
+        this.orderType = null;
+        this.orderLocation = null;
+        this.orderUntilMillis = 0L;
+        this.orderRound = -1;
+    }
+
+    public boolean followToggle() {
+        return followToggle;
+    }
+
+    public void setFollowToggle(final boolean followToggle) {
+        this.followToggle = followToggle;
+    }
+
+    public int saveOneRound() {
+        return saveOneRound;
+    }
+
+    public void setSaveOneRound(final int saveOneRound) {
+        this.saveOneRound = saveOneRound;
+    }
+
+    public float scanTargetYaw() {
+        return scanTargetYaw;
+    }
+
+    public void setScanTargetYaw(final float scanTargetYaw) {
+        this.scanTargetYaw = scanTargetYaw;
+        this.scanInitialized = true;
+    }
+
+    public boolean scanInitialized() {
+        return scanInitialized;
+    }
+
+    public long scanHoldUntilMillis() {
+        return scanHoldUntilMillis;
+    }
+
+    public void setScanHoldUntilMillis(final long scanHoldUntilMillis) {
+        this.scanHoldUntilMillis = scanHoldUntilMillis;
+    }
+
+    public long blockUntilMillis() {
+        return blockUntilMillis;
+    }
+
+    public void setBlockUntilMillis(final long blockUntilMillis) {
+        this.blockUntilMillis = blockUntilMillis;
+    }
+
+    public long blockCooldownUntilMillis() {
+        return blockCooldownUntilMillis;
+    }
+
+    public void setBlockCooldownUntilMillis(final long blockCooldownUntilMillis) {
+        this.blockCooldownUntilMillis = blockCooldownUntilMillis;
+    }
+
+    public boolean sawShoppingSpree() {
+        return sawShoppingSpree;
+    }
+
+    public void markSawShoppingSpree() {
+        this.sawShoppingSpree = true;
+    }
+
+    public void rememberPowerUp(final UUID entityId, final Location location,
+                                final Material material, final long now) {
+        if (entityId == null || location == null || material == null) {
+            return;
+        }
+        rememberedPowerUps.compute(entityId, (id, existing) -> new RememberedPowerUp(
+                entityId, location.clone(), material,
+                existing != null ? existing.firstSeenAtMillis() : now));
+    }
+
+    public void forgetPowerUp(final UUID entityId) {
+        rememberedPowerUps.remove(entityId);
+    }
+
+    public Collection<RememberedPowerUp> rememberedPowerUps() {
+        return java.util.List.copyOf(rememberedPowerUps.values());
+    }
+
+    public String stage() {
+        return stage;
+    }
+
+    public int lastLateRefillRound() {
+        return lastLateRefillRound;
+    }
+
+    public void setLastLateRefillRound(final int round) {
+        this.lastLateRefillRound = round;
+    }
+
+    public Location committedHuntGoal() {
+        return committedHuntGoal;
+    }
+
+    public UUID committedHuntTargetId() {
+        return committedHuntTargetId;
+    }
+
+    public long huntCommitUntilMillis() {
+        return huntCommitUntilMillis;
+    }
+
+    public void commitHuntGoal(final Location goal, final UUID targetId, final long untilMillis) {
+        this.committedHuntGoal = goal == null ? null : goal.clone();
+        this.committedHuntTargetId = targetId;
+        this.huntCommitUntilMillis = untilMillis;
+    }
+
+    public void clearHuntCommit() {
+        this.committedHuntGoal = null;
+        this.committedHuntTargetId = null;
+        this.huntCommitUntilMillis = 0L;
+    }
+
+    public boolean updateStage(final String newStage, final long now) {
+        if (newStage == null || newStage.isBlank()) {
+            return false;
+        }
+        this.stage = newStage;
+        if (!newStage.equals(lastAnnouncedStage) && now - lastAnnounceAtMillis >= 3_500L) {
+            lastAnnouncedStage = newStage;
+            lastAnnounceAtMillis = now;
+            return true;
+        }
+        return false;
     }
 }

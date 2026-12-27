@@ -1,29 +1,98 @@
 package io.github.zombiesaa.companion.brain;
 
+import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
+import org.bukkit.util.Vector;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 /**
- * Drives a real {@code ServerPlayer} through the same movement-input fields a
- * client uses, instead of teleporting the bot or relying on a velocity impulse
- * that the server player's travel handler immediately zeroes.
+ * Drives a server-side fake {@code ServerPlayer} using real Minecraft physics
+ * ({@code Entity.move(MoverType.SELF, Vec3)}, vanilla gravity, vanilla jump
+ * impulse, real AABB collision + 0.6-block step-up, and limb walk animation)
+ * instead of per-tick {@code player.teleport(...)} stepping or flight.
  */
 final class ServerPlayerInput {
-    private static final Method GET_HANDLE = findGetHandle();
-    private static final Field ZZA = findField("zza");
-    private static final Field XXA = findField("xxa");
-    private static final Field YYA = findField("yya");
-    private static final Method SET_JUMPING = findMethod("setJumping", boolean.class);
-    private static final Method SET_NO_GRAVITY = findMethod("setNoGravity", boolean.class);
-    private static final Method SET_SPEED = findMethod("setSpeed", float.class);
-    private static final Method SET_ON_GROUND = findMethod("setOnGround", boolean.class);
+    private static final double GRAVITY = 0.08;
+    private static final double VERTICAL_DRAG = 0.98;
+    private static final double JUMP_VELOCITY = 0.42;
+    private static final double SPRINT_JUMP_BOOST = 0.20;
+    private static final double AIR_DRAG = 0.91;
+    private static final double AIR_CONTROL = 0.026;
+    private static final double WATER_GRAVITY = 0.02;
+    private static final double WATER_DRAG = 0.80;
+    private static final double GROUND_ACCEL = 0.55;
+    private static final double AIR_ACCEL = 0.16;
+
+    private static final Method GET_HANDLE = findMethod("org.bukkit.craftbukkit.entity.CraftPlayer", "getHandle");
+    private static final Class<?> VEC3_CLASS = findClass("net.minecraft.world.phys.Vec3");
+    private static final Constructor<?> VEC3_CTOR = findConstructor(VEC3_CLASS, double.class, double.class, double.class);
+    private static final Field VEC3_X = findField(VEC3_CLASS, "x");
+    private static final Field VEC3_Y = findField(VEC3_CLASS, "y");
+    private static final Field VEC3_Z = findField(VEC3_CLASS, "z");
+
+    private static final Class<?> MOVER_TYPE_CLASS = findClass("net.minecraft.world.entity.MoverType");
+    private static final Object MOVER_SELF = findEnumConstant(MOVER_TYPE_CLASS, "SELF");
+
+    private static final Class<?> ENTITY_CLASS = findClass("net.minecraft.world.entity.Entity");
+    private static final Class<?> LIVING_CLASS = findClass("net.minecraft.world.entity.LivingEntity");
+    private static final Class<?> PLAYER_CLASS = findClass("net.minecraft.world.entity.player.Player");
+
+    private static final Method MOVE = findMethod(ENTITY_CLASS, "move", MOVER_TYPE_CLASS, VEC3_CLASS);
+    private static final Method GET_DELTA = findMethod(ENTITY_CLASS, "getDeltaMovement");
+    private static final Method SET_DELTA = findMethod(ENTITY_CLASS, "setDeltaMovement", double.class, double.class, double.class);
+    private static final Method ON_GROUND = findMethod(ENTITY_CLASS, "onGround");
+    private static final Method IS_IN_WATER = findMethod(ENTITY_CLASS, "isInWater");
+    private static final Method SET_NO_GRAVITY = findMethod(ENTITY_CLASS, "setNoGravity", boolean.class);
+    private static final Method SET_Y_HEAD_ROT = findMethod(ENTITY_CLASS, "setYHeadRot", float.class);
+    private static final Method SET_Y_BODY_ROT = findMethod(ENTITY_CLASS, "setYBodyRot", float.class);
+    private static final Method CALC_ANIM = findMethod(LIVING_CLASS, "calculateEntityAnimation", boolean.class);
+    private static final Method DETECT_EQUIPMENT = findMethod(LIVING_CLASS, "detectEquipmentUpdates");
+    private static final Method GET_ABILITIES = findMethod(PLAYER_CLASS, "getAbilities");
+    private static final Field SERVER_PLAYER_LANGUAGE = findField(
+            findClass("net.minecraft.server.level.ServerPlayer"), "language");
+    private static final Field SERVER_PLAYER_ADVENTURE_LOCALE = findField(
+            findClass("net.minecraft.server.level.ServerPlayer"), "adventure$locale");
+
+    private static final Field HORIZONTAL_COLLISION = findField(ENTITY_CLASS, "horizontalCollision");
+    private static final Field VERTICAL_COLLISION = findField(ENTITY_CLASS, "verticalCollision");
+    private static final Field ZZA = findField(LIVING_CLASS, "zza");
+    private static final Field XXA = findField(LIVING_CLASS, "xxa");
+    private static final Field YYA = findField(LIVING_CLASS, "yya");
+
+    private static final Field ABILITY_MAYFLY = findField(findClass("net.minecraft.world.entity.player.Abilities"), "mayfly");
+    private static final Field ABILITY_FLYING = findField(findClass("net.minecraft.world.entity.player.Abilities"), "flying");
+
+    private static volatile boolean loggedFallback;
+
+    record PhysicsResult(boolean onGround, boolean horizontalCollision, double movedX, double movedZ) {
+        static final PhysicsResult NONE = new PhysicsResult(true, false, 0.0, 0.0);
+    }
 
     private ServerPlayerInput() {
     }
 
+    static boolean isNmsPhysicsAvailable() {
+        return GET_HANDLE != null && MOVE != null && VEC3_CTOR != null
+                && MOVER_SELF != null && GET_DELTA != null && SET_DELTA != null;
+    }
+
+    /** Ensures gravity is enabled and flight is completely disabled on the fake player. */
     static void prepare(final Player player) {
+        if (player == null) {
+            return;
+        }
+        if (player.getAllowFlight()) {
+            player.setAllowFlight(false);
+        }
+        if (player.isFlying()) {
+            player.setFlying(false);
+        }
+        if (!player.hasGravity()) {
+            player.setGravity(true);
+        }
         final Object handle = handle(player);
         if (handle == null) {
             return;
@@ -32,64 +101,308 @@ final class ServerPlayerInput {
             if (SET_NO_GRAVITY != null) {
                 SET_NO_GRAVITY.invoke(handle, false);
             }
-            if (SET_SPEED != null) {
-                SET_SPEED.invoke(handle, 0.24f);
-            }
-            setField(ZZA, handle, 0.0f);
-            setField(XXA, handle, 0.0f);
-            setField(YYA, handle, 0.0f);
+            disableFlightAbilities(handle);
+            setFloatField(ZZA, handle, 0.0f);
+            setFloatField(XXA, handle, 0.0f);
+            setFloatField(YYA, handle, 0.0f);
         } catch (final ReflectiveOperationException ignored) {
-            // The fallback velocity path remains usable if an internal name changes.
         }
     }
 
-    static void move(final Player player, final float yaw, final boolean jump) {
+    /**
+     * Advances one physics tick for a fake {@code ServerPlayer} using real
+     * Minecraft collision, gravity, jumping, and limb animation. Never calls
+     * {@code teleport}.
+     */
+    static PhysicsResult stepPhysics(final Player player, final double desiredVx,
+                                     final double desiredVz, final boolean wantJump,
+                                     final boolean sprinting, final float bodyYaw,
+                                     final boolean updateRotation) {
+        if (player == null || !player.isOnline()) {
+            return PhysicsResult.NONE;
+        }
+        prepare(player);
+
         final Object handle = handle(player);
+        if (handle == null || !isNmsPhysicsAvailable()) {
+            if (!loggedFallback) {
+                loggedFallback = true;
+                Bukkit.getLogger().warning("[ZombiesAACompanion] NMS Entity.move unavailable; falling back to Bukkit velocity");
+            }
+            return fallbackVelocityStep(player, desiredVx, desiredVz, wantJump, sprinting, bodyYaw, updateRotation);
+        }
+
+        try {
+            final double beforeX = player.getLocation().getX();
+            final double beforeZ = player.getLocation().getZ();
+
+            final Object delta = GET_DELTA.invoke(handle);
+            double vx = getDoubleField(VEC3_X, delta);
+            double vy = getDoubleField(VEC3_Y, delta);
+            double vz = getDoubleField(VEC3_Z, delta);
+
+            final boolean onGround = ON_GROUND != null && Boolean.TRUE.equals(ON_GROUND.invoke(handle));
+            final boolean inWater = IS_IN_WATER != null && Boolean.TRUE.equals(IS_IN_WATER.invoke(handle));
+
+            // Vanilla forward-only sprint enforcement (no OmniSprint / sideways or backwards sprinting!):
+            // Check angle between actual facing yaw and desired horizontal movement vector.
+            final double rawDesiredLen = Math.hypot(desiredVx, desiredVz);
+            final float effectiveYaw = updateRotation ? bodyYaw : player.getLocation().getYaw();
+            final double yawRad = Math.toRadians(effectiveYaw);
+            final double faceX = -Math.sin(yawRad);
+            final double faceZ = Math.cos(yawRad);
+            final double facingMoveDot = rawDesiredLen > 0.001
+                    ? (desiredVx * faceX + desiredVz * faceZ) / rawDesiredLen : 0.0;
+            final boolean canSprint = sprinting && !player.isSneaking() && facingMoveDot >= 0.78;
+            double effDesiredVx = desiredVx;
+            double effDesiredVz = desiredVz;
+            double desiredLen = rawDesiredLen;
+            // Cap sideways / backwards movement strictly to vanilla walk speed (~0.215 b/t)
+            if (!canSprint && rawDesiredLen > 0.215) {
+                final double walkScale = 0.215 / rawDesiredLen;
+                effDesiredVx *= walkScale;
+                effDesiredVz *= walkScale;
+                desiredLen = 0.215;
+            }
+
+            // Preserve knockback impulses when recently damaged instead of snapping velocity
+            final boolean knockedBack = player.getNoDamageTicks() > 12;
+            final double curLen = Math.hypot(vx, vz);
+            if (!onGround && !inWater && !knockedBack && canSprint && desiredLen > 0.05 && curLen > desiredLen * 0.95) {
+                // Authentic vanilla midair forward sprint-jump glide: carry horizontal momentum with 0.91 drag
+                final double forwardDot = (vx * effDesiredVx + vz * effDesiredVz) / (curLen * desiredLen);
+                if (forwardDot > 0.65) {
+                    vx = vx * AIR_DRAG + (effDesiredVx / desiredLen) * AIR_CONTROL;
+                    vz = vz * AIR_DRAG + (effDesiredVz / desiredLen) * AIR_CONTROL;
+                } else {
+                    vx += (effDesiredVx - vx) * AIR_ACCEL;
+                    vz += (effDesiredVz - vz) * AIR_ACCEL;
+                }
+            } else {
+                final double blend = knockedBack ? 0.10 : (onGround ? GROUND_ACCEL : AIR_ACCEL);
+                vx += (effDesiredVx - vx) * blend;
+                vz += (effDesiredVz - vz) * blend;
+            }
+
+            if (Math.abs(vx) < 0.002 && Math.abs(effDesiredVx) < 0.001) {
+                vx = 0.0;
+            }
+            if (Math.abs(vz) < 0.002 && Math.abs(effDesiredVz) < 0.001) {
+                vz = 0.0;
+            }
+
+            if (wantJump) {
+                if (onGround) {
+                    vy = JUMP_VELOCITY;
+                    // Authentic vanilla LivingEntity.jumpFromGround() forward-only sprint-jump boost (+0.20 b/t)
+                    if (canSprint && !knockedBack && desiredLen > 0.10) {
+                        vx += (effDesiredVx / desiredLen) * SPRINT_JUMP_BOOST;
+                        vz += (effDesiredVz / desiredLen) * SPRINT_JUMP_BOOST;
+                    }
+                } else if (inWater) {
+                    vy = Math.max(vy, 0.22);
+                }
+            }
+
+            if (inWater) {
+                vx *= WATER_DRAG;
+                vz *= WATER_DRAG;
+                vy = (vy - WATER_GRAVITY) * WATER_DRAG;
+            } else {
+                // Apply gravity before move (matches vanilla LivingEntity travel)
+                vy = (vy - GRAVITY) * VERTICAL_DRAG;
+                if (vy < -3.92) {
+                    vy = -3.92;
+                }
+            }
+
+            final Object moveVec = VEC3_CTOR.newInstance(vx, vy, vz);
+            MOVE.invoke(handle, MOVER_SELF, moveVec);
+
+            final boolean nowOnGround = ON_GROUND != null && Boolean.TRUE.equals(ON_GROUND.invoke(handle));
+            final boolean horizColl = HORIZONTAL_COLLISION != null && HORIZONTAL_COLLISION.getBoolean(handle);
+            final boolean vertColl = VERTICAL_COLLISION != null && VERTICAL_COLLISION.getBoolean(handle);
+
+            if (vertColl) {
+                vy = 0.0;
+            }
+            if (nowOnGround && vy < 0.0) {
+                vy = 0.0;
+            }
+            if (horizColl) {
+                vx *= 0.25;
+                vz *= 0.25;
+            }
+
+            SET_DELTA.invoke(handle, vx, vy, vz);
+            player.setSprinting(canSprint);
+
+            if (updateRotation) {
+                player.setRotation(bodyYaw, player.getLocation().getPitch());
+                if (SET_Y_BODY_ROT != null) {
+                    SET_Y_BODY_ROT.invoke(handle, bodyYaw);
+                }
+                if (SET_Y_HEAD_ROT != null) {
+                    SET_Y_HEAD_ROT.invoke(handle, bodyYaw);
+                }
+            }
+
+            // Update limb swing animation so observers see natural walking legs
+            if (CALC_ANIM != null) {
+                CALC_ANIM.invoke(handle, false);
+            }
+            // Keep armor / main-hand equipment synced to nearby players every tick (no delayed visual refresh!)
+            if (DETECT_EQUIPMENT != null) {
+                DETECT_EQUIPMENT.invoke(handle);
+            }
+
+            final double movedX = player.getLocation().getX() - beforeX;
+            final double movedZ = player.getLocation().getZ() - beforeZ;
+            return new PhysicsResult(nowOnGround, horizColl, movedX, movedZ);
+        } catch (final ReflectiveOperationException error) {
+            return fallbackVelocityStep(player, desiredVx, desiredVz, wantJump, sprinting, bodyYaw, updateRotation);
+        }
+    }
+
+    /** Decelerates horizontally while keeping gravity active (no mid-air freeze). */
+    static void brakePhysics(final Player player) {
+        if (player == null || !player.isOnline()) {
+            return;
+        }
+        stepPhysics(player, 0.0, 0.0, false, false, player.getLocation().getYaw(), false);
+    }
+
+    /**
+     * Forces immediate NMS equipment-change broadcast (armor slots + main/off hand)
+     * so nearby players see newly purchased armor or weapons on the exact same tick.
+     */
+    static void syncEquipment(final Player player) {
+        if (player == null || !player.isOnline()) {
+            return;
+        }
+        final Object handle = handle(player);
+        if (handle != null && DETECT_EQUIPMENT != null) {
+            try {
+                DETECT_EQUIPMENT.invoke(handle);
+            } catch (final ReflectiveOperationException ignored) {
+            }
+        }
+    }
+
+    /**
+     * Forces NMS equipment-change detection so nearby players immediately see
+     * the companion's switched main-hand weapon instead of an empty hand.
+     */
+    static void syncHeldItem(final Player player, final int slot) {
+        if (player == null || !player.isOnline() || slot < 0 || slot > 8) {
+            return;
+        }
+        if (player.getInventory().getHeldItemSlot() != slot) {
+            player.getInventory().setHeldItemSlot(slot);
+        }
+        syncEquipment(player);
+    }
+
+    /**
+     * Copies the squad owner's client locale (e.g. {@code zh_cn}) onto the fake
+     * {@code ServerPlayer} so shared Power-Up and Revive holograms spawned near
+     * or on the companion render in the human player's language.
+     */
+    static void syncLocale(final Player bot, final Player reference) {
+        if (bot == null) {
+            return;
+        }
+        final Object handle = handle(bot);
         if (handle == null) {
             return;
         }
+        final java.util.Locale targetLocale = reference != null
+                ? reference.locale()
+                : java.util.Locale.SIMPLIFIED_CHINESE;
+        final String targetLang = targetLocale.toString().toLowerCase(java.util.Locale.ROOT);
         try {
-            player.setRotation(yaw, 0.0f);
-            setField(ZZA, handle, 1.0f);
-            setField(XXA, handle, 0.0f);
-            setField(YYA, handle, 0.0f);
-            if (SET_JUMPING != null) {
-                SET_JUMPING.invoke(handle, jump);
+            if (SERVER_PLAYER_LANGUAGE != null) {
+                final Object current = SERVER_PLAYER_LANGUAGE.get(handle);
+                if (!targetLang.equals(current)) {
+                    SERVER_PLAYER_LANGUAGE.set(handle, targetLang);
+                }
+            }
+            if (SERVER_PLAYER_ADVENTURE_LOCALE != null) {
+                final Object currentLoc = SERVER_PLAYER_ADVENTURE_LOCALE.get(handle);
+                if (!targetLocale.equals(currentLoc)) {
+                    SERVER_PLAYER_ADVENTURE_LOCALE.set(handle, targetLocale);
+                }
             }
         } catch (final ReflectiveOperationException ignored) {
-            // Fall through: the caller still has the velocity fallback.
+        }
+    }
+
+    /** Updates head/body yaw cleanly for idle glance scanning. */
+    static void syncLook(final Player player, final float yaw, final float pitch) {
+        if (player == null || !player.isOnline()) {
+            return;
+        }
+        player.setRotation(yaw, pitch);
+        final Object handle = handle(player);
+        if (handle != null) {
+            try {
+                if (SET_Y_HEAD_ROT != null) {
+                    SET_Y_HEAD_ROT.invoke(handle, yaw);
+                }
+                if (SET_Y_BODY_ROT != null) {
+                    SET_Y_BODY_ROT.invoke(handle, yaw);
+                }
+            } catch (final ReflectiveOperationException ignored) {
+            }
         }
     }
 
     static void stop(final Player player) {
-        final Object handle = handle(player);
-        if (handle == null) {
+        if (player == null) {
             return;
         }
-        try {
-            setField(ZZA, handle, 0.0f);
-            setField(XXA, handle, 0.0f);
-            setField(YYA, handle, 0.0f);
-            if (SET_JUMPING != null) {
-                SET_JUMPING.invoke(handle, false);
+        final Object handle = handle(player);
+        if (handle != null) {
+            try {
+                setFloatField(ZZA, handle, 0.0f);
+                setFloatField(XXA, handle, 0.0f);
+                setFloatField(YYA, handle, 0.0f);
+            } catch (final ReflectiveOperationException ignored) {
             }
-        } catch (final ReflectiveOperationException ignored) {
         }
+        player.setSprinting(false);
     }
 
-    static void grounded(final Player player) {
-        final Object handle = handle(player);
-        if (handle == null) {
+    private static PhysicsResult fallbackVelocityStep(final Player player, final double desiredVx,
+                                                      final double desiredVz, final boolean wantJump,
+                                                      final boolean sprinting, final float bodyYaw,
+                                                      final boolean updateRotation) {
+        final Vector current = player.getVelocity();
+        double vy = current.getY();
+        if (wantJump && player.isOnGround()) {
+            vy = JUMP_VELOCITY;
+        }
+        player.setVelocity(new Vector(desiredVx, vy, desiredVz));
+        player.setSprinting(sprinting && !player.isSneaking());
+        if (updateRotation) {
+            player.setRotation(bodyYaw, player.getLocation().getPitch());
+        }
+        return new PhysicsResult(player.isOnGround(), false, desiredVx, desiredVz);
+    }
+
+    private static void disableFlightAbilities(final Object handle) throws ReflectiveOperationException {
+        if (GET_ABILITIES == null) {
             return;
         }
-        try {
-            if (SET_NO_GRAVITY != null) {
-                SET_NO_GRAVITY.invoke(handle, false);
-            }
-            if (SET_ON_GROUND != null) {
-                SET_ON_GROUND.invoke(handle, true);
-            }
-        } catch (final ReflectiveOperationException ignored) {
+        final Object abilities = GET_ABILITIES.invoke(handle);
+        if (abilities == null) {
+            return;
+        }
+        if (ABILITY_MAYFLY != null && ABILITY_MAYFLY.getBoolean(abilities)) {
+            ABILITY_MAYFLY.setBoolean(abilities, false);
+        }
+        if (ABILITY_FLYING != null && ABILITY_FLYING.getBoolean(abilities)) {
+            ABILITY_FLYING.setBoolean(abilities, false);
         }
     }
 
@@ -104,47 +417,86 @@ final class ServerPlayerInput {
         }
     }
 
-    private static void setField(final Field field, final Object target, final float value)
+    private static void setFloatField(final Field field, final Object target, final float value)
             throws IllegalAccessException {
         if (field != null) {
             field.setFloat(target, value);
         }
     }
 
-    private static Method findGetHandle() {
+    private static double getDoubleField(final Field field, final Object target)
+            throws IllegalAccessException {
+        return field != null && target != null ? field.getDouble(target) : 0.0;
+    }
+
+    private static Class<?> findClass(final String name) {
         try {
-            return Class.forName("org.bukkit.craftbukkit.entity.CraftPlayer")
-                    .getMethod("getHandle");
+            return Class.forName(name);
+        } catch (final ClassNotFoundException ignored) {
+            return null;
+        }
+    }
+
+    private static Constructor<?> findConstructor(final Class<?> type, final Class<?>... params) {
+        if (type == null) {
+            return null;
+        }
+        try {
+            return type.getConstructor(params);
         } catch (final ReflectiveOperationException ignored) {
             return null;
         }
     }
 
-    private static Field findField(final String name) {
-        Class<?> type = null;
-        try {
-            type = Class.forName("net.minecraft.world.entity.LivingEntity");
-        } catch (final ClassNotFoundException ignored) {
+    private static Object findEnumConstant(final Class<?> enumClass, final String name) {
+        if (enumClass == null || !enumClass.isEnum()) {
             return null;
         }
-        while (type != null) {
-            try {
-                final Field field = type.getDeclaredField(name);
-                field.setAccessible(true);
-                return field;
-            } catch (final NoSuchFieldException ignored) {
-                type = type.getSuperclass();
+        for (final Object constant : enumClass.getEnumConstants()) {
+            if (constant.toString().equals(name)) {
+                return constant;
             }
         }
         return null;
     }
 
-    private static Method findMethod(final String name, final Class<?>... parameters) {
-        try {
-            final Class<?> type = Class.forName("net.minecraft.world.entity.LivingEntity");
-            return type.getMethod(name, parameters);
-        } catch (final ReflectiveOperationException ignored) {
+    private static Method findMethod(final String className, final String name, final Class<?>... params) {
+        return findMethod(findClass(className), name, params);
+    }
+
+    private static Method findMethod(final Class<?> type, final String name, final Class<?>... params) {
+        if (type == null) {
             return null;
         }
+        for (final Class<?> p : params) {
+            if (p == null) {
+                return null;
+            }
+        }
+        Class<?> cursor = type;
+        while (cursor != null) {
+            try {
+                final Method m = cursor.getDeclaredMethod(name, params);
+                m.setAccessible(true);
+                return m;
+            } catch (final NoSuchMethodException ignored) {
+                cursor = cursor.getSuperclass();
+            }
+        }
+        return null;
+    }
+
+    private static Field findField(final Class<?> type, final String name) {
+        Class<?> cursor = type;
+        while (cursor != null) {
+            try {
+                final Field f = cursor.getDeclaredField(name);
+                f.setAccessible(true);
+                return f;
+            } catch (final NoSuchFieldException ignored) {
+                cursor = cursor.getSuperclass();
+            }
+        }
+        return null;
     }
 }

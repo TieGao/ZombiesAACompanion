@@ -51,6 +51,7 @@ public final class ZombiesAACompanionPlugin extends JavaPlugin {
         api.registerCompanionMenu(menu);
         api.registerCompanionCommand(manager);
         getServer().getPluginManager().registerEvents(menu, this);
+        getServer().getPluginManager().registerEvents(manager, this);
         getServer().getScheduler().runTaskTimer(this, manager::tick, 1L, 1L);
 
         final PluginCommand command = getCommand("zcompanion");

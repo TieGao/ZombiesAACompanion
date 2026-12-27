@@ -27,11 +27,11 @@ companion:
       name: AICompanion
       tier: EXTREME
       abilities: {}
-    - enabled: true
+    - enabled: false
       name: AICompanion2
       tier: EXTREME
       abilities: {}
-    - enabled: true
+    - enabled: false
       name: AICompanion3
       tier: EXTREME
       abilities: {}
