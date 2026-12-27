@@ -22,12 +22,17 @@ import io.github.zombiesaa.core.session.GamePlayer;
 import io.github.zombiesaa.core.session.GameSession;
 import io.github.zombiesaa.i18n.LocalizedText;
 import io.github.zombiesaa.i18n.TextLang;
+import io.papermc.paper.event.player.AsyncChatEvent;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -38,7 +43,7 @@ import java.util.UUID;
 
 /** Lifecycle, command and provider implementation for companions. */
 public final class CompanionManager implements CompanionProvider, CompanionMenuProvider,
-        CompanionCommandHandler {
+        CompanionCommandHandler, Listener {
     private final ZombiesAACompanionPlugin plugin;
     private final ZombiesAAApi api;
     private final CompanionContainer container;
@@ -148,7 +153,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
             }
             name = fallback;
         }
-        final Location at = spawn.clone().add((slot.slot() - 2) * 1.4, 0.0, 1.0 + slot.slot() * 0.6);
+        final Location at = spawn.clone().add((slot.slot() - 2) * 2.2, 0.0, 1.2 + (slot.slot() % 2) * 1.2);
         final Object handle = container.spawn(name, at);
         if (handle == null) {
             return null;
@@ -166,6 +171,8 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         player.setCollidable(true);
         player.setSneaking(false);
         navigator.prepare(player);
+        final Player refOwner = ownerId != null ? Bukkit.getPlayer(ownerId) : null;
+        navigator.syncLocale(player, refOwner);
         final CompanionHandle runtime = new CompanionHandle(slot.slot(), name, player, handle,
                 ownerId, slot.tier(), slot.effectiveAbilities());
         runtime.setNextDecisionAtMillis(System.currentTimeMillis() + slot.tier().reactionDelayMillis());
@@ -177,6 +184,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
 
     @Override
     public void onSessionStarted(final GameView view) {
+        brain.resetSessionState();
         currentSessionId = view == null ? null : view.sessionId();
         if (currentOwnerId == null && view != null) {
             for (final GamePlayer player : view.players()) {
@@ -191,7 +199,10 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
             final Player player = Bukkit.getPlayer(handle.uuid());
             if (player != null && player.isOnline() && view != null && view.spawn() != null) {
                 player.teleport(view.spawn().clone().add(
-                        (handle.slot() - 2) * 1.4, 0.0, 1.0 + handle.slot() * 0.6));
+                        (handle.slot() - 2) * 2.2, 0.0, 1.2 + (handle.slot() % 2) * 1.2));
+                player.setAllowFlight(false);
+                player.setFlying(false);
+                player.setGravity(true);
             }
         }
         plugin.getLogger().info("[companion] session started " + currentSessionId
@@ -223,41 +234,56 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         }
         if (view.phase() != GamePhase.RUNNING) {
             for (final CompanionHandle handle : active.values()) {
-            final Player player = Bukkit.getPlayer(handle.uuid());
-            if (player != null) {
-                if (!player.hasGravity()) {
-                    player.setGravity(true);
+                final Player player = Bukkit.getPlayer(handle.uuid());
+                if (player != null) {
+                    if (!player.hasGravity()) {
+                        player.setGravity(true);
+                    }
+                    if (player.getAllowFlight()) {
+                        player.setAllowFlight(false);
+                    }
+                    if (player.isFlying()) {
+                        player.setFlying(false);
+                    }
+                    api.actions().setSneaking(player, false);
+                    navigator.brake(player);
                 }
-                if (player.isFlying()) {
-                    player.setFlying(false);
-                }
-                api.actions().setSneaking(player, false);
-                navigator.brake(player);
-            }
             }
             return;
         }
         final long now = System.currentTimeMillis();
+        final List<Player> onlineCompanions = new ArrayList<>(active.size());
+        for (final CompanionHandle handle : active.values()) {
+            final Player p = Bukkit.getPlayer(handle.uuid());
+            if (p != null && p.isOnline()) {
+                onlineCompanions.add(p);
+            }
+        }
+        navigator.updateFrameContext(collectClosedDoorBlocks(view), onlineCompanions,
+                brain.collectBlobDangerZones(view, now));
+        brain.updateSquadContext(view, active.values(), now);
+
         final List<Integer> dead = new ArrayList<>();
+        final Player refOwner = currentOwnerId != null ? Bukkit.getPlayer(currentOwnerId) : null;
         for (final CompanionHandle handle : active.values()) {
             final Player player = Bukkit.getPlayer(handle.uuid());
             if (player == null || !player.isOnline()) {
                 dead.add(handle.slot());
                 continue;
             }
+            if (refOwner != null && refOwner.isOnline()) {
+                navigator.syncLocale(player, refOwner);
+            }
             if (!player.hasGravity()) {
                 player.setGravity(true);
+            }
+            if (player.getAllowFlight()) {
+                player.setAllowFlight(false);
             }
             if (player.isFlying()) {
                 player.setFlying(false);
             }
-            if (player.getNoDamageTicks() > 0) {
-                // Let vanilla knockback move the fake player; do not overwrite
-                // its position while the damage cooldown is active.
-                navigator.pause(player);
-            } else {
-                navigator.tick(player);
-            }
+            navigator.tick(player);
             final GamePlayer gp = view.player(handle.uuid());
             if (gp == null) {
                 continue;
@@ -287,46 +313,25 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
                 navigator.forget(handle.uuid());
             }
         }
-        autoReviveAllDownState(now, view);
     }
 
-    /**
-     * If every companion is down, a human-only team can never recover because
-     * the companion plugin has no living sneak-reviver. The whole downed
-     * companion group is recovered after an 8s grace window; this is an
-     * explicit server-side convenience, not a combat stat change.
-     */
-    private void autoReviveAllDownState(final long now, final GameView view) {
-        if (active.isEmpty()) {
-            return;
+    private java.util.Set<Long> collectClosedDoorBlocks(final GameView view) {
+        if (view == null || view.map() == null || view.session() == null) {
+            return java.util.Set.of();
         }
-        boolean allDown = true;
-        final List<CompanionHandle> candidates = new ArrayList<>();
-        long oldestDownedAt = Long.MAX_VALUE;
-        for (final CompanionHandle handle : active.values()) {
-            final GamePlayer gp = view.player(handle.uuid());
-            if (gp == null || (!gp.isDowned() && !gp.isDead())) {
-                allDown = false;
-                break;
+        final java.util.Set<Long> blocked = new java.util.HashSet<>();
+        for (final io.github.zombiesaa.map.DoorDefinition door : view.map().doors()) {
+            if (view.session().isDoorOpen(door.id())) {
+                continue;
             }
-            if (gp.isDowned()) {
-                candidates.add(handle);
-                if (handle.downedSinceMillis() > 0L) {
-                    oldestDownedAt = Math.min(oldestDownedAt, handle.downedSinceMillis());
+            if (door.blocks() != null) {
+                for (final io.github.zombiesaa.map.BlockPos pos : door.blocks()) {
+                    blocked.add(io.github.zombiesaa.companion.brain.CompanionPathfinder.packKey(
+                            pos.x(), pos.y(), pos.z()));
                 }
             }
         }
-        if (!allDown || candidates.isEmpty() || oldestDownedAt == Long.MAX_VALUE
-                || now - oldestDownedAt < 8_000L) {
-            return;
-        }
-        for (final CompanionHandle candidate : candidates) {
-            final Player player = Bukkit.getPlayer(candidate.uuid());
-            if (player != null && api.actions().reviveCompanion(player)) {
-                candidate.setDownedSinceMillis(0L);
-                plugin.getLogger().info("[companion] safety revive: " + candidate.name());
-            }
-        }
+        return blocked;
     }
 
     public void despawnAll(final String reason) {
@@ -338,8 +343,114 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
             plugin.getLogger().info("[companion] despawned " + active.size() + " companion(s): " + reason);
         }
         active.clear();
+        brain.resetSessionState();
         currentSessionId = null;
         currentOwnerId = null;
+    }
+
+    // ------------------------------------------------------------ chat orders
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onChat(final AsyncChatEvent event) {
+        if (!settings.chatCommands() || active.isEmpty()) {
+            return;
+        }
+        final String raw = PlainTextComponentSerializer.plainText().serialize(event.message());
+        if (raw == null) {
+            return;
+        }
+        final String lower = raw.trim().toLowerCase(Locale.ROOT);
+        if (!lower.contains("@here") && !lower.contains("@camp")
+                && !lower.contains("@s1") && !lower.contains("@follow")
+                && !lower.contains("@stop") && !lower.contains("@free")) {
+            return;
+        }
+        final Player sender = event.getPlayer();
+        Bukkit.getScheduler().runTask(plugin, () -> handleChatOrder(sender, lower));
+    }
+
+    private void handleChatOrder(final Player sender, final String lower) {
+        final GameView view = api.game();
+        if (!view.active() || view.phase() != GamePhase.RUNNING
+                || !view.isParticipant(sender.getUniqueId())) {
+            return;
+        }
+        final long now = System.currentTimeMillis();
+        final Location target = sender.getLocation().clone();
+        final int round = view.round();
+        int affected = 0;
+
+        if (lower.contains("@stop") || lower.contains("@free")) {
+            for (final CompanionHandle handle : active.values()) {
+                if (!handle.has(CompanionAbility.FOLLOW_ORDERS)) {
+                    continue;
+                }
+                handle.clearOrder();
+                handle.setFollowToggle(false);
+                handle.setSaveOneRound(-1);
+                affected++;
+            }
+            if (affected > 0) {
+                reply(sender, "Companions resumed autonomous AiPlan.",
+                        "陪玩已解除指令，恢复自主行动。");
+            }
+            return;
+        }
+
+        if (lower.contains("@here")) {
+            for (final CompanionHandle handle : active.values()) {
+                if (!handle.has(CompanionAbility.FOLLOW_ORDERS)) {
+                    continue;
+                }
+                handle.setOrder("here", target, now + 15_000L, round);
+                affected++;
+            }
+            if (affected > 0) {
+                reply(sender, "Companions moving to your position (@here).",
+                        "陪玩正在向你的位置集结（@here）。");
+            }
+        } else if (lower.contains("@camp")) {
+            for (final CompanionHandle handle : active.values()) {
+                if (!handle.has(CompanionAbility.FOLLOW_ORDERS)) {
+                    continue;
+                }
+                handle.setOrder("camp", target, now + 300_000L, round);
+                affected++;
+            }
+            if (affected > 0) {
+                reply(sender, "Companions holding your area for this round (@camp).",
+                        "陪玩本回合将在你的位置附近驻守（@camp）。");
+            }
+        } else if (lower.contains("@follow")) {
+            boolean nextState = false;
+            for (final CompanionHandle handle : active.values()) {
+                if (!handle.has(CompanionAbility.FOLLOW_ORDERS)) {
+                    continue;
+                }
+                nextState = !handle.followToggle();
+                handle.setFollowToggle(nextState);
+                handle.clearOrder();
+                affected++;
+            }
+            if (affected > 0) {
+                reply(sender, nextState ? "Companions following you." : "Companions stopped following.",
+                        nextState ? "陪玩已开启跟随队长。" : "陪玩已关闭跟随，改为自主行动。");
+            }
+        }
+
+        if (lower.contains("@s1")) {
+            for (final CompanionHandle handle : active.values()) {
+                if (!handle.has(CompanionAbility.FOLLOW_ORDERS)) {
+                    continue;
+                }
+                handle.setSaveOneRound(round);
+                affected++;
+            }
+            if (affected > 0) {
+                reply(sender, "Companions will save the last zombie this round (@s1).",
+                        "陪玩本回合将保留最后 1 只僵尸（@s1）。");
+            }
+        }
     }
 
     // ------------------------------------------------------------ menu
@@ -421,13 +532,15 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         final int offset = args.length > 0 && args[0].equalsIgnoreCase("companion") ? 1 : 0;
         final String sub = args.length > offset ? args[offset].toLowerCase(Locale.ROOT) : "status";
         final GamePhase phase = api.game().phase();
-        if (phase == GamePhase.RUNNING && !sub.equals("status") && !sub.equals("reload")) {
+        if (phase == GamePhase.RUNNING && !sub.equals("status")
+                && !sub.equals("debug") && !sub.equals("reload")) {
             reply(sender, "Companion settings are locked while the game is running.",
                     "对局进行中，陪玩设置已锁定。");
             return true;
         }
         switch (sub) {
             case "status" -> status(sender);
+            case "debug" -> debug(sender, args.length > offset + 1 ? parseSlot(args[offset + 1]) : -1);
             case "enable", "disable" -> {
                 if (args.length <= offset + 1) {
                     usage(sender, sub);
@@ -510,6 +623,12 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
                 reloadSettings();
                 reply(sender, "Companion configuration reloaded.", "陪玩配置已重载。");
             }
+            case "toggle" -> {
+                final boolean enabled = brain.toggleStageAnnounce();
+                reply(sender,
+                        enabled ? "AI stage progress announcements: ON." : "AI stage progress announcements: OFF.",
+                        enabled ? "AI 阶段进度播报：已开启。" : "AI 阶段进度播报：已关闭。");
+            }
             case "shop" -> {
                 final int slot = args.length > offset + 1 ? parseSlot(args[offset + 1]) : -1;
                 final String what = args.length > offset + 2
@@ -556,6 +675,58 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         }
     }
 
+    private void debug(final CommandSender sender, final int filterSlot) {
+        final GameView view = api.game();
+        if (active.isEmpty()) {
+            reply(sender, "No active companions spawned.", "当前没有已生成的 AI 陪玩。");
+            return;
+        }
+        for (final CompanionHandle handle : active.values()) {
+            if (filterSlot > 0 && handle.slot() != filterSlot) {
+                continue;
+            }
+            final Player bot = Bukkit.getPlayer(handle.uuid());
+            final GamePlayer gp = view.player(handle.uuid());
+            final String pos = bot == null ? "offline"
+                    : String.format(Locale.ROOT, "(%.1f, %.1f, %.1f)",
+                    bot.getLocation().getX(), bot.getLocation().getY(), bot.getLocation().getZ());
+            final String hp = bot == null ? "-"
+                    : String.format(Locale.ROOT, "%.1f/%.1f", bot.getHealth(), bot.getMaxHealth());
+            final String armor = gp == null || gp.getArmorTier() == null ? "None" : gp.getArmorTier().getDisplayName();
+            final long gold = gp == null ? 0L : gp.getGold();
+            final String order = handle.orderType() != null ? "@" + handle.orderType()
+                    : (handle.followToggle() ? "@follow" : "none");
+            final StringBuilder guns = new StringBuilder();
+            if (bot != null && gp != null) {
+                for (int s = 0; s < 9; s++) {
+                    final io.github.zombiesaa.core.content.WeaponType w =
+                            api.actions().weaponOf(bot.getInventory().getItem(s));
+                    if (w != null && w.isFirearm()) {
+                        final io.github.zombiesaa.core.session.WeaponState st = gp.getWeapon(w);
+                        if (guns.length() > 0) {
+                            guns.append(", ");
+                        }
+                        guns.append(w.getId());
+                        if (st != null) {
+                            guns.append("(").append(st.getAmmoInMagazine())
+                                    .append("/").append(st.getReserveAmmo()).append(")");
+                        }
+                    }
+                }
+            }
+            sender.sendMessage(Component.text("=== Companion #" + handle.slot() + " " + handle.name()
+                    + " [" + handle.tier().id() + "] ===", NamedTextColor.GOLD));
+            sender.sendMessage(Component.text(" 阶段: " + handle.stage()
+                    + " | 动作: " + handle.lastAction()
+                    + " | 指令: " + order, NamedTextColor.YELLOW));
+            sender.sendMessage(Component.text(" 坐标: " + pos + " | HP: " + hp
+                    + " | 金币: " + gold + " | 护甲: " + armor, NamedTextColor.GRAY));
+            sender.sendMessage(Component.text(" 武器: " + (guns.length() == 0 ? "none" : guns)
+                    + " | 记忆道具: " + handle.rememberedPowerUps().size()
+                    + " | 见过狂潮: " + handle.sawShoppingSpree(), NamedTextColor.GRAY));
+        }
+    }
+
     private void usage(final CommandSender sender, final String sub) {
         reply(sender, "Usage: /zcompanion " + sub + " ...", "用法：/zcompanion " + sub + " ...");
     }
@@ -584,10 +755,10 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
     public List<String> tabComplete(final CommandSender sender, final String[] args) {
         final int offset = args.length > 0 && args[0].equalsIgnoreCase("companion") ? 1 : 0;
         if (args.length == offset + 1) {
-            return filter(List.of("status", "enable", "disable", "tier", "ability", "reset",
+            return filter(List.of("status", "debug", "toggle", "enable", "disable", "tier", "ability", "reset",
                     "summon", "dismiss", "reload"), args[offset]);
         }
-        if (args.length == offset + 2 && List.of("enable", "disable", "tier", "ability", "reset",
+        if (args.length == offset + 2 && List.of("debug", "enable", "disable", "tier", "ability", "reset",
                 "summon", "dismiss").contains(args[offset].toLowerCase(Locale.ROOT))) {
             return filter(List.of("1", "2", "3"), args[offset + 1]);
         }

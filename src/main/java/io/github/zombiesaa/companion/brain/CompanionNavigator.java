@@ -1,488 +1,1177 @@
 package io.github.zombiesaa.companion.brain;
 
+import io.github.zombiesaa.companion.brain.CompanionPathfinder.DangerZone;
+import io.github.zombiesaa.companion.brain.CompanionPathfinder.MoveType;
+import io.github.zombiesaa.companion.brain.CompanionPathfinder.PathContext;
+import io.github.zombiesaa.companion.brain.CompanionPathfinder.PathStep;
 import org.bukkit.Location;
 import org.bukkit.World;
-import org.bukkit.block.Block;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.util.Vector;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
- * Server-side movement helper for fake players.
+ * Server-side movement controller for fake players powered by Baritone-style
+ * {@link CompanionPathfinder} and real NMS ground physics ({@link ServerPlayerInput}).
  *
- * <p>Baritone's full engine is client/NMS-bound. This helper keeps the useful
- * server-side part: a bounded walkability A* (step-up/drop, diagonal corner
- * checks), path smoothing, a small acceleration/turn profile and a per-tick
- * position step. The step is deliberately a short interpolated movement rather
- * than a long teleport so remote observers see walking-style motion; one-block
- * lips use a short vertical hop before the horizontal step.</p>
- *
- * <p>The movement contract is intentionally single-owner: {@link #moveToward}
- * only sets the goal, and {@link #tick} is the one place that advances the
- * player. This avoids the old double-advance bug where a brain decision and
- * the manager's tick each moved the same player in one server tick.</p>
+ * <p>Key guarantees:</p>
+ * <ul>
+ *   <li>Never teleports the fake player during normal movement or unstuck.</li>
+ *   <li>Never enables flight; gravity and AABB collision run every server tick.</li>
+ *   <li>Tracks per-bot reserved path tiles and applies real-time ally separation
+ *       so multiple companions naturally fan out instead of stacking together.</li>
+ * </ul>
  */
 public final class CompanionNavigator {
-    private static final double BODY_RADIUS = 0.30;
-    private static final double MIN_SPEED = 0.035;
-    private static final double ACCEL = 0.022;
-    private static final double DECEL = 0.060;
+    /** Optional per-entity dodge weight & threat classification (matches AutoDodge.java). */
+    public interface ThreatClassifier {
+        double weight(LivingEntity entity, double edgeDist);
 
-    private record Intent(Location target, double stopDistance, double speed) {
+        boolean isHighThreat(LivingEntity entity);
+
+        boolean isProtectedBlob(LivingEntity entity);
+    }
+
+    private static final double ALLY_SEPARATION_RADIUS = 2.1;
+    private static final double ALLY_SEPARATION_STRENGTH = 0.085;
+    private static final long REPATH_INTERVAL_MILLIS = 700L;
+    private static final long STUCK_REPATH_MILLIS = 900L;
+
+    private record Intent(Location target, double stopDistance, double speed,
+                          boolean urgent, boolean allowSprintJump) {
+    }
+
+    private record BoothHold(Location target, double speed, boolean jumpIfLow,
+                             boolean braceWallX, float defaultYaw, float defaultPitch,
+                             long untilMillis) {
     }
 
     private static final class PathState {
         private final Location target;
-        private final List<Location> waypoints;
+        private final List<PathStep> steps;
         private final long computedAt;
         private final double speed;
         private final double stopDistance;
+        private final boolean urgent;
+        private final boolean allowSprintJump;
         private int index = 1;
 
-        private PathState(final Location target, final List<Location> waypoints,
-                          final long computedAt, final double speed, final double stopDistance) {
+        private PathState(final Location target, final List<PathStep> steps,
+                          final long computedAt, final double speed, final double stopDistance,
+                          final boolean urgent, final boolean allowSprintJump) {
             this.target = target;
-            this.waypoints = waypoints;
+            this.steps = steps;
             this.computedAt = computedAt;
             this.speed = speed;
             this.stopDistance = stopDistance;
+            this.urgent = urgent;
+            this.allowSprintJump = allowSprintJump;
         }
     }
 
     private static final class DodgeState {
         private final Location target;
-        private final double directionX;
-        private final double directionZ;
         private final long untilMillis;
 
-        private DodgeState(final Location target, final double directionX,
-                           final double directionZ, final long untilMillis) {
+        private DodgeState(final Location target, final long untilMillis) {
             this.target = target;
-            this.directionX = directionX;
-            this.directionZ = directionZ;
             this.untilMillis = untilMillis;
         }
     }
 
     private final Map<UUID, Intent> intents = new HashMap<>();
+    private final Map<UUID, BoothHold> boothHolds = new HashMap<>();
     private final Map<UUID, PathState> paths = new HashMap<>();
-    private final Map<UUID, Long> lastProgressAt = new HashMap<>();
-    private final Map<UUID, Location> lastPositions = new HashMap<>();
-    private final Map<UUID, Long> lastNudgeAt = new HashMap<>();
-    private final Map<UUID, Double> currentSpeeds = new HashMap<>();
+    private final Map<UUID, Set<Long>> reservedByBot = new HashMap<>();
     private final Map<UUID, Float> currentYaws = new HashMap<>();
-    private final Map<UUID, Integer> jumpTicks = new HashMap<>();
     private final Map<UUID, DodgeState> dodges = new HashMap<>();
     private final Map<UUID, Double> lastMoveAngles = new HashMap<>();
+    private final Map<UUID, Long> lastProgressAt = new HashMap<>();
+    private final Map<UUID, Location> lastPositions = new HashMap<>();
+    private final Map<UUID, Long> aimLockedUntil = new HashMap<>();
 
-    /** Sets up the fake player's internal flags without touching its position. */
+    // Per-tick shared world state refreshed by CompanionManager before ticking bots
+    private Set<Long> closedDoorBlocks = Set.of();
+    private List<Player> activeCompanions = List.of();
+    private List<DangerZone> dangerZones = List.of();
+
+    public void updateFrameContext(final Set<Long> closedDoorBlocks,
+                                   final List<Player> activeCompanions) {
+        updateFrameContext(closedDoorBlocks, activeCompanions, List.of());
+    }
+
+    public void updateFrameContext(final Set<Long> closedDoorBlocks,
+                                   final List<Player> activeCompanions,
+                                   final List<DangerZone> dangerZones) {
+        this.closedDoorBlocks = closedDoorBlocks == null ? Set.of() : closedDoorBlocks;
+        this.activeCompanions = activeCompanions == null ? List.of() : activeCompanions;
+        this.dangerZones = dangerZones == null ? List.of() : dangerZones;
+    }
+
+    /** Returns true if walls/doors block at least 10 of 16 compass escape directions. */
+    public boolean isCornered(final Player player) {
+        if (player == null || player.getWorld() == null) {
+            return false;
+        }
+        int open = 0;
+        for (int i = 0; i < 16; i++) {
+            final double angle = (Math.PI * 2.0 * i) / 16.0;
+            if (directionClearance(player, Math.cos(angle), Math.sin(angle)) > 0.0) {
+                open++;
+            }
+        }
+        return open <= 6;
+    }
+
     public void prepare(final Player player) {
         ServerPlayerInput.prepare(player);
         if (player != null) {
-            currentSpeeds.put(player.getUniqueId(), 0.0);
             currentYaws.put(player.getUniqueId(), player.getLocation().getYaw());
+            lastProgressAt.put(player.getUniqueId(), System.currentTimeMillis());
+            lastPositions.put(player.getUniqueId(), player.getLocation().clone());
         }
     }
 
-    /**
-     * Sets/replaces the movement goal. It intentionally does not apply a step:
-     * {@link #tick} is called exactly once by the manager each server tick.
-     */
+    public void syncLocale(final Player bot, final Player reference) {
+        ServerPlayerInput.syncLocale(bot, reference);
+    }
+
+    /** Suppresses movement yaw override briefly while the bot is actively aiming at a zombie. */
+    public void lockAimBriefly(final Player player, final long durationMillis) {
+        if (player != null) {
+            aimLockedUntil.put(player.getUniqueId(), System.currentTimeMillis() + durationMillis);
+        }
+    }
+
     public void moveToward(final Player player, final Location target, final double stopDistance,
                            final double speed) {
+        moveToward(player, target, stopDistance, speed, Math.max(1, (int) Math.floor(stopDistance)));
+    }
+
+    /**
+     * Precision spot-hold controller for the Park Entrance late-game booth (y=73 ledge):
+     * suppresses normal ally Boids repulsion (so 3 companions never push each other off
+     * the booth!), optionally hops up onto the trapdoor/ledge, and applies gentle wall-brace
+     * force against knockback so bots stay tucked inside the 3.0m mutual-revive zone.
+     */
+    public void holdExactSpot(final Player player, final Location target, final double speed,
+                              final boolean jumpIfLow, final boolean braceWallX,
+                              final float defaultYaw, final float defaultPitch,
+                              final long durationMillis) {
         if (player == null || target == null || target.getWorld() == null
                 || !target.getWorld().equals(player.getWorld())) {
             return;
         }
-        final long now = System.currentTimeMillis();
-        final PathState previous = paths.get(player.getUniqueId());
-        if (previous != null && previous.target.distanceSquared(target) < 2.25
-                && now - previous.computedAt <= 850L) {
-            return;
-        }
-        final Intent previousIntent = intents.get(player.getUniqueId());
-        if (previousIntent != null
-                && previousIntent.target.distanceSquared(target) < 0.81
-                && Math.abs(previousIntent.speed - speed) < 0.001) {
-            return;
-        }
-        final List<Location> raw = CompanionPathfinder.findPath(
-                player.getWorld(), player.getLocation(), target);
-        if (raw.size() > 1) {
-            final List<Location> smooth = smoothPath(player.getWorld(), raw,
-                    player.getLocation());
-            paths.put(player.getUniqueId(), new PathState(target.clone(),
-                    smooth, now, speed, stopDistance));
-            intents.remove(player.getUniqueId());
-            return;
-        }
-        paths.remove(player.getUniqueId());
-        intents.put(player.getUniqueId(), new Intent(target.clone(), stopDistance, speed));
+        final UUID id = player.getUniqueId();
+        paths.remove(id);
+        intents.remove(id);
+        dodges.remove(id);
+        reservedByBot.remove(id);
+        boothHolds.put(id, new BoothHold(target.clone(), speed, jumpIfLow, braceWallX,
+                defaultYaw, defaultPitch, System.currentTimeMillis() + Math.max(150L, durationMillis)));
     }
 
-    /** Called every server tick by the companion manager to sustain movement. */
+    public void clearExactSpot(final Player player) {
+        if (player != null) {
+            boothHolds.remove(player.getUniqueId());
+        }
+    }
+
+    public void moveToward(final Player player, final Location target, final double stopDistance,
+                           final double speed, final int goalRange) {
+        moveToward(player, target, stopDistance, speed, goalRange, false, false);
+    }
+
+    /** Forward sprint-jump pathing (rest refill / breakout): respects DangerZones, allows forward sprint-jumping. */
+    public void moveTowardSprintJump(final Player player, final Location target, final double stopDistance,
+                                     final double speed, final int goalRange) {
+        moveToward(player, target, stopDistance, speed, goalRange, false, true);
+    }
+
+    /** Urgent forward sprint-jump pathing (R40+ booth entry / pre-round refill & return): never detours for danger zones. */
+    public void moveTowardUrgent(final Player player, final Location target, final double stopDistance,
+                                 final double speed, final int goalRange) {
+        moveToward(player, target, stopDistance, speed, goalRange, true, true);
+    }
+
+    private void moveToward(final Player player, final Location target, final double stopDistance,
+                            final double speed, final int goalRange, final boolean urgent,
+                            final boolean allowSprintJump) {
+        if (player == null || target == null || target.getWorld() == null
+                || !target.getWorld().equals(player.getWorld())) {
+            return;
+        }
+        final UUID id = player.getUniqueId();
+        boothHolds.remove(id);
+        final long now = System.currentTimeMillis();
+        final PathState previous = paths.get(id);
+        if (previous != null && previous.urgent == urgent
+                && previous.allowSprintJump == allowSprintJump
+                && previous.target.distanceSquared(target) < 2.25
+                && now - previous.computedAt <= REPATH_INTERVAL_MILLIS
+                && (urgent || !isUpcomingPathInDanger(previous))) {
+            return;
+        }
+
+        final PathContext context = buildPathContext(player, goalRange, urgent);
+        final List<PathStep> rawSteps = CompanionPathfinder.findPathSteps(
+                player.getWorld(), player.getLocation(), target, context);
+        if (rawSteps.size() > 1) {
+            final List<PathStep> smoothed = smoothPath(player.getWorld(), rawSteps, urgent);
+            paths.put(id, new PathState(target.clone(), smoothed, now, speed, stopDistance, urgent, allowSprintJump));
+            intents.remove(id);
+            updateReservations(id, smoothed, 1);
+            return;
+        }
+
+        // If already within stopDistance or right next to target, fall back to short direct steer
+        paths.remove(id);
+        reservedByBot.remove(id);
+        intents.put(id, new Intent(target.clone(), stopDistance, speed, urgent, allowSprintJump));
+    }
+
+    /** Called exactly once per server tick per companion by CompanionManager. */
     public void tick(final Player player) {
-        if (player == null) {
+        if (player == null || !player.isOnline()) {
             return;
         }
-        if (paths.containsKey(player.getUniqueId())) {
-            followPath(player);
+        final UUID id = player.getUniqueId();
+        final BoothHold hold = boothHolds.get(id);
+        if (hold != null) {
+            if (System.currentTimeMillis() <= hold.untilMillis()) {
+                stepBoothHold(player, hold);
+                return;
+            }
+            boothHolds.remove(id);
+        }
+        final PathState state = paths.get(id);
+        if (state != null) {
+            followPath(player, state);
             return;
         }
-        final Intent intent = intents.get(player.getUniqueId());
+        final Intent intent = intents.get(id);
         if (intent != null) {
-            apply(player, intent);
+            steerDirect(player, intent.target, intent.stopDistance, intent.speed,
+                    MoveType.TRAVERSE, true, intent.urgent, intent.allowSprintJump);
+            return;
+        }
+        // Even when idle/braking, apply gentle separation if overlapping another bot + gravity
+        final Vector sep = computeSeparation(player);
+        if (sep.lengthSquared() > 0.0004) {
+            final float yaw = smoothYaw(player, sep);
+            ServerPlayerInput.stepPhysics(player, sep.getX(), sep.getZ(), false, false,
+                    yaw, !isAimLocked(id));
+        } else {
+            ServerPlayerInput.brakePhysics(player);
         }
     }
 
     /**
-     * Short reactive strafe away from one or more visible threats. The chosen
-     * direction is scored over 16 compass directions for body clearance,
-     * threat separation and a gentle tangential orbit; it is refreshed only
-     * after {@code cooldownMillis} so the bot does not jitter every decision.
+     * 16-direction reactive combat strafe with sibling-companion repulsion so
+     * multiple companions fan out around threats instead of dodging into each other.
      */
     public boolean dodge(final Player player, final List<LivingEntity> threats,
                          final double preferredDistance, final double speed,
                          final long cooldownMillis) {
-        if (player == null || threats == null || threats.isEmpty()) {
+        return dodge(player, threats, preferredDistance, speed, cooldownMillis, null);
+    }
+
+    /**
+     * 16-direction reactive combat strafe with differentiated threat weights,
+     * high-threat active retreat, Coffee TNT / danger-zone repulsion, and
+     * sibling-companion repulsion so bots fan out cleanly.
+     */
+    public boolean dodge(final Player player, final List<LivingEntity> threats,
+                         final double preferredDistance, final double speed,
+                         final long cooldownMillis, final ThreatClassifier classifier) {
+        final boolean hasZoneDanger = !dangerZones.isEmpty();
+        if (player == null || ((threats == null || threats.isEmpty()) && !hasZoneDanger)) {
             return false;
         }
+        final List<LivingEntity> safeThreats = threats == null ? List.of() : threats;
+        final UUID id = player.getUniqueId();
         final long now = System.currentTimeMillis();
-        final DodgeState existing = dodges.get(player.getUniqueId());
+        final DodgeState existing = dodges.get(id);
         if (existing != null && now < existing.untilMillis) {
             return true;
         }
 
         final Location current = player.getLocation();
         double nearest = Double.MAX_VALUE;
-        for (final LivingEntity threat : threats) {
-            if (threat == null || !threat.isValid() || threat.getWorld() != player.getWorld()) {
+        LivingEntity primary = null;
+        double primaryUrgency = -1.0;
+        double nearestHighAngle = Double.NaN;
+        double nearestHighDist = Double.MAX_VALUE;
+        boolean nearestBlobClose = false;
+        int closeCount = 0;
+        final List<Double> threatAngles = new ArrayList<>();
+
+        for (final LivingEntity threat : safeThreats) {
+            if (threat == null || !threat.isValid() || !threat.getWorld().equals(player.getWorld())) {
                 continue;
             }
-            nearest = Math.min(nearest, current.distance(threat.getLocation()));
-        }
-        if (nearest == Double.MAX_VALUE) {
-            return false;
+            final double halfWidth = threat.getWidth() * 0.5;
+            final double dx = threat.getLocation().getX() - current.getX();
+            final double dz = threat.getLocation().getZ() - current.getZ();
+            final double edgeDist = Math.max(0.2, Math.hypot(dx, dz) - halfWidth);
+            if (edgeDist > 12.0) {
+                continue;
+            }
+            final double angle = Math.atan2(dz, dx);
+            threatAngles.add(angle);
+            nearest = Math.min(nearest, edgeDist);
+            if (edgeDist <= 4.8) {
+                closeCount++;
+            }
+            final boolean isHigh = classifier != null && classifier.isHighThreat(threat);
+            final boolean isBlob = classifier != null && classifier.isProtectedBlob(threat);
+            final double baseWeight = classifier != null
+                    ? classifier.weight(threat, edgeDist)
+                    : (2.0 + 8.0 / Math.max(0.8, edgeDist) + (halfWidth >= 0.8 ? 2.5 : 0.0));
+            final double urgency = baseWeight / (edgeDist + 0.5);
+            if (urgency > primaryUrgency) {
+                primaryUrgency = urgency;
+                primary = threat;
+            }
+            if (isHigh && edgeDist < nearestHighDist) {
+                nearestHighDist = edgeDist;
+                nearestHighAngle = angle;
+            }
+            if (isBlob && edgeDist <= 3.2) {
+                nearestBlobClose = true;
+            }
         }
 
-        final long phase = now / 1_150L;
-        final int baseSign = ((player.getUniqueId().hashCode() & 1) == 0) ? 1 : -1;
+        // Also treat lethal DangerZones (Coffee TNT bombs & active Giant spawn warnings) as high-threat retreat anchors!
+        double primaryZoneAngle = Double.NaN;
+        double primaryZoneUrgency = -1.0;
+        for (final DangerZone zone : dangerZones) {
+            if (Math.abs(current.getY() - zone.y()) > 4.5) {
+                continue;
+            }
+            final double zdx = zone.x() - current.getX();
+            final double zdz = zone.z() - current.getZ();
+            final double zDist = Math.max(0.2, Math.hypot(zdx, zdz));
+            if (zDist > zone.avoidRadius() + 1.0) {
+                continue;
+            }
+            final double zAngle = Math.atan2(zdz, zdx);
+            final double zWeight = Math.min(16.0, zone.penalty() * 0.12);
+            final double zUrgency = zWeight / (zDist + 0.5);
+            if (zUrgency > primaryZoneUrgency) {
+                primaryZoneUrgency = zUrgency;
+                primaryZoneAngle = zAngle;
+            }
+            if (zone.penalty() >= 115.0 && zDist < nearestHighDist) {
+                nearestHighDist = zDist;
+                nearestHighAngle = zAngle;
+            }
+        }
+
+        if (nearest == Double.MAX_VALUE && Double.isNaN(primaryZoneAngle)) {
+            return false;
+        }
+        final boolean highThreatRetreat = nearestHighDist <= 10.5 || nearestBlobClose;
+        final boolean surrounded = closeCount >= 2 && angularSpread(threatAngles) > Math.toRadians(110.0);
+
+        // Different bots orbit in alternating directions so they flank instead of clumping
+        final long phase = now / 1_400L;
+        final int baseSign = ((id.hashCode() & 1) == 0) ? 1 : -1;
         final int strafeSign = ((phase & 1L) == 0L) ? baseSign : -baseSign;
-        final Double previousAngle = lastMoveAngles.get(player.getUniqueId());
+        final Double previousAngle = lastMoveAngles.get(id);
+        final List<Location> allies = allyLocations(player);
+
         double bestScore = Double.NEGATIVE_INFINITY;
         double bestAngle = Double.NaN;
-        double bestClearance = 0.0;
+        int openDirections = 0;
+        final double[] clearances = new double[16];
+        final double[] deepClearances = new double[16];
 
         for (int i = 0; i < 16; i++) {
             final double angle = (Math.PI * 2.0 * i) / 16.0;
             final double ux = Math.cos(angle);
             final double uz = Math.sin(angle);
-            final double clearance = directionClearance(player, ux, uz);
+            clearances[i] = directionClearance(player, ux, uz);
+            if (clearances[i] > 0.0) {
+                openDirections++;
+                deepClearances[i] = deepOpenClearance(player, ux, uz);
+            }
+        }
+
+        // Cornered / alcove breakout: if walls block >= 10 of 16 directions,
+        // stop backing deeper into the corner and sprint decisively through the
+        // widest open flank into open ground!
+        final boolean cornered = openDirections <= 6 && openDirections > 0;
+        if (cornered) {
+            double bestBreakScore = Double.NEGATIVE_INFINITY;
+            double bestBreakAngle = Double.NaN;
+            for (int i = 0; i < 16; i++) {
+                if (clearances[i] <= 0.0) {
+                    continue;
+                }
+                final double angle = (Math.PI * 2.0 * i) / 16.0;
+                final double ux = Math.cos(angle);
+                final double uz = Math.sin(angle);
+                // Strongly favor directions leading into deep open space (4-6 blocks)
+                double bScore = clearances[i] * 4.0 + deepClearances[i] * 9.0;
+                // Find minimum lateral clearance from zombies along this escape ray
+                double minMobGap = 6.0;
+                for (final LivingEntity threat : safeThreats) {
+                    if (threat == null || !threat.isValid() || !threat.getWorld().equals(player.getWorld())) {
+                        continue;
+                    }
+                    final double halfWidth = threat.getWidth() * 0.5;
+                    final double dx = threat.getLocation().getX() - current.getX();
+                    final double dz = threat.getLocation().getZ() - current.getZ();
+                    final double proj = dx * ux + dz * uz;
+                    if (proj > -halfWidth && proj < 5.5 + halfWidth) {
+                        final double perp = Math.max(0.0, Math.abs(dx * (-uz) + dz * ux) - halfWidth);
+                        minMobGap = Math.min(minMobGap, perp);
+                    }
+                }
+                bScore += Math.min(4.0, minMobGap) * 3.5;
+                if (minMobGap < 0.9) {
+                    bScore -= 6.0; // Avoid running straight through a zombie's chest if a gap exists
+                }
+                if (bScore > bestBreakScore) {
+                    bestBreakScore = bScore;
+                    bestBreakAngle = angle;
+                }
+            }
+            if (!Double.isNaN(bestBreakAngle)) {
+                final double ux = Math.cos(bestBreakAngle);
+                final double uz = Math.sin(bestBreakAngle);
+                Location escapeTarget = null;
+                for (final double dist : new double[]{6.0, 4.8, 3.6, 2.4}) {
+                    final Location cand = current.clone().add(ux * dist, 0.0, uz * dist);
+                    if (CompanionPathfinder.canStandAt(player.getWorld(),
+                            cand.getBlockX(), cand.getBlockY(), cand.getBlockZ(), closedDoorBlocks)) {
+                        escapeTarget = cand;
+                        break;
+                    }
+                }
+                if (escapeTarget != null) {
+                    lastMoveAngles.put(id, bestBreakAngle);
+                    dodges.put(id, new DodgeState(escapeTarget.clone(), now + 850L));
+                    moveTowardSprintJump(player, escapeTarget, 1.0, Math.min(0.28, speed * 1.06), 1);
+                    return true;
+                }
+            }
+        }
+
+        final double primaryAngle = primary != null
+                ? Math.atan2(primary.getLocation().getZ() - current.getZ(),
+                primary.getLocation().getX() - current.getX())
+                : primaryZoneAngle;
+        final double tangentAngle = !Double.isNaN(primaryAngle)
+                ? primaryAngle + strafeSign * (Math.PI * 0.5)
+                : Double.NaN;
+
+        for (int i = 0; i < 16; i++) {
+            final double clearance = clearances[i];
             if (clearance <= 0.0) {
                 continue;
             }
-            double score = clearance * 3.4;
-            for (final LivingEntity threat : threats) {
-                if (threat == null || !threat.isValid() || threat.getWorld() != player.getWorld()) {
+            final double angle = (Math.PI * 2.0 * i) / 16.0;
+            final double ux = Math.cos(angle);
+            final double uz = Math.sin(angle);
+            // Include deepOpenClearance so the bot naturally kites into open plaza instead of dead-end corners
+            double score = clearance * 3.4 + deepClearances[i] * 3.2;
+
+            double minFutureDist = Double.MAX_VALUE;
+            for (final LivingEntity threat : safeThreats) {
+                if (threat == null || !threat.isValid() || !threat.getWorld().equals(player.getWorld())) {
                     continue;
                 }
+                final double halfWidth = threat.getWidth() * 0.5;
                 final double dx = threat.getLocation().getX() - current.getX();
                 final double dz = threat.getLocation().getZ() - current.getZ();
-                final double distance = Math.hypot(dx, dz);
-                if (distance > 12.0) {
+                final double centerDist = Math.hypot(dx, dz);
+                final double edgeDist = Math.max(0.2, centerDist - halfWidth);
+                if (edgeDist > 12.0) {
                     continue;
                 }
-                final double weight = 2.0 + 8.0 / Math.max(1.0, distance)
-                        + (distance < 3.5 ? 4.0 : 0.0);
-                final double futureX = dx - ux * 1.6;
-                final double futureZ = dz - uz * 1.6;
-                final double futureDistance = Math.hypot(futureX, futureZ);
-                score += (futureDistance - distance) * weight * 2.15;
-                if (futureDistance < 1.65) {
-                    score -= weight * 4.5;
+                final boolean isHigh = classifier != null && classifier.isHighThreat(threat);
+                final boolean isBlob = classifier != null && classifier.isProtectedBlob(threat);
+                final double weight = classifier != null
+                        ? classifier.weight(threat, edgeDist)
+                        : (2.0 + 8.0 / Math.max(0.8, edgeDist)
+                        + (edgeDist < 3.5 ? 4.5 : 0.0)
+                        + (halfWidth >= 0.8 ? 2.5 : 0.0));
+                final double futureCenterDist = Math.hypot(dx - ux * 1.8, dz - uz * 1.8);
+                final double futureEdgeDist = Math.max(0.0, futureCenterDist - halfWidth);
+                if (futureEdgeDist < minFutureDist) {
+                    minFutureDist = futureEdgeDist;
+                }
+                final double delta = futureEdgeDist - edgeDist;
+                if (classifier != null) {
+                    // Exact AutoDodge.java differentiated repulsion curve
+                    final double proxFactor = weight / Math.pow(edgeDist + 0.8,
+                            (isHigh || isBlob) ? 1.25 : 1.6);
+                    score += delta * proxFactor * (surrounded || isHigh || isBlob ? 5.0 : 3.0);
+                    if (futureEdgeDist < 1.8) {
+                        score -= weight * 4.0;
+                    } else if ((isHigh || isBlob) && futureEdgeDist < 5.0) {
+                        score -= weight * 1.8;
+                    }
+                } else {
+                    score += delta * weight * 2.2;
+                    if (futureEdgeDist < 1.8) {
+                        score -= weight * 5.0;
+                    }
                 }
             }
 
-            // Skeleton-style tangential orbit around the closest weighted threat.
-            LivingEntity primary = null;
-            double primaryUrgency = -1.0;
-            for (final LivingEntity threat : threats) {
-                if (threat == null || !threat.isValid() || threat.getWorld() != player.getWorld()) {
+            // Repel away from dynamic DangerZones (Coffee TNT bombs, protected Blobs & Giant spawn points!)
+            for (final DangerZone zone : dangerZones) {
+                if (Math.abs(current.getY() - zone.y()) > 4.5) {
                     continue;
                 }
-                final double distance = current.distance(threat.getLocation());
-                if (distance > 12.0) {
+                final double zdx = zone.x() - current.getX();
+                final double zdz = zone.z() - current.getZ();
+                final double zDist = Math.hypot(zdx, zdz);
+                if (zDist > zone.avoidRadius() + 2.0) {
                     continue;
                 }
-                final double urgency = (2.0 + 8.0 / Math.max(1.0, distance)) / (distance + 0.5);
-                if (urgency > primaryUrgency) {
-                    primaryUrgency = urgency;
-                    primary = threat;
+                final double futureZDist = Math.hypot(zdx - ux * 1.8, zdz - uz * 1.8);
+                final double zWeight = Math.min(16.0, zone.penalty() * 0.12);
+                score += (futureZDist - zDist) * zWeight * 2.8;
+                if (futureZDist < zone.avoidRadius() * 0.85) {
+                    score -= zWeight * 2.6;
                 }
             }
-            if (primary != null) {
-                final double primaryAngle = Math.atan2(
-                        primary.getLocation().getZ() - current.getZ(),
-                        primary.getLocation().getX() - current.getX());
-                final double tangentAngle = primaryAngle + strafeSign * (Math.PI * 0.5);
-                score += Math.cos(angle - tangentAngle) * 2.25;
+
+            if (minFutureDist < Double.MAX_VALUE) {
+                score += Math.min(6.0, minFutureDist) * (surrounded ? 2.2 : 0.8);
+            }
+
+            // Repel away from sibling companions so bots spread out during combat
+            for (final Location ally : allies) {
+                final double adx = ally.getX() - current.getX();
+                final double adz = ally.getZ() - current.getZ();
+                final double allyDist = Math.hypot(adx, adz);
+                if (allyDist < 5.0) {
+                    final double futureAllyDist = Math.hypot(adx - ux * 1.8, adz - uz * 1.8);
+                    score += (futureAllyDist - allyDist) * (4.0 / Math.max(0.8, allyDist));
+                }
+            }
+
+            if (highThreatRetreat && !Double.isNaN(nearestHighAngle)) {
+                score += -Math.cos(angle - nearestHighAngle) * 6.5;
+                if (!Double.isNaN(tangentAngle)) {
+                    score += Math.cos(angle - tangentAngle) * 0.7;
+                }
+            } else if (!surrounded && !Double.isNaN(primaryAngle)) {
+                score += Math.cos(angle - tangentAngle) * 2.2;
                 if (nearest < preferredDistance * 0.85) {
                     score += -Math.cos(angle - primaryAngle) * 2.3;
                 }
             }
             if (previousAngle != null) {
-                score += Math.cos(angle - previousAngle) * 1.35;
+                score += Math.cos(angle - previousAngle) * 1.25;
             }
             if (score > bestScore) {
                 bestScore = score;
                 bestAngle = angle;
-                bestClearance = clearance;
             }
         }
-        if (Double.isNaN(bestAngle) || bestClearance <= 0.0) {
+
+        if (Double.isNaN(bestAngle)) {
             return false;
         }
-
         final double ux = Math.cos(bestAngle);
         final double uz = Math.sin(bestAngle);
         Location target = null;
-        for (final double distance : new double[]{2.6, 2.1, 1.6, 1.1}) {
-            final Location candidate = current.clone().add(ux * distance, 0.0, uz * distance);
-            if (canStandAt(candidate)) {
-                target = candidate;
+        for (final double dist : new double[]{3.0, 2.2, 1.5}) {
+            final Location cand = current.clone().add(ux * dist, 0.0, uz * dist);
+            if (CompanionPathfinder.canStandAt(player.getWorld(),
+                    cand.getBlockX(), cand.getBlockY(), cand.getBlockZ(), closedDoorBlocks)) {
+                target = cand;
                 break;
             }
         }
         if (target == null) {
             return false;
         }
-        lastMoveAngles.put(player.getUniqueId(), bestAngle);
-        dodges.put(player.getUniqueId(), new DodgeState(target.clone(), ux, uz,
-                now + Math.max(220L, cooldownMillis)));
-        intents.remove(player.getUniqueId());
-        paths.remove(player.getUniqueId());
-        jumpTicks.remove(player.getUniqueId());
-        moveToward(player, target, 0.65, speed);
+        lastMoveAngles.put(id, bestAngle);
+        dodges.put(id, new DodgeState(target.clone(), now + Math.max(220L, cooldownMillis)));
+        boothHolds.remove(id);
+        paths.remove(id);
+        reservedByBot.remove(id);
+        intents.put(id, new Intent(target.clone(), 0.55, speed, false, false));
         return true;
     }
 
-    /** Temporarily hand control back to vanilla knockback/physics. */
-    public void pause(final Player player) {
+    private static double angularSpread(final List<Double> angles) {
+        double maxGap = 0.0;
+        for (int i = 0; i < angles.size(); i++) {
+            for (int j = i + 1; j < angles.size(); j++) {
+                double diff = Math.abs(angles.get(i) - angles.get(j));
+                if (diff > Math.PI) {
+                    diff = 2.0 * Math.PI - diff;
+                }
+                if (diff > maxGap) {
+                    maxGap = diff;
+                }
+            }
+        }
+        return maxGap;
+    }
+
+    /**
+     * Immediate perpendicular sidestep away from an incoming arrow or fireball.
+     * Picks the left or right perpendicular vector with better walkable clearance.
+     */
+    public boolean dodgeProjectile(final Player player, final Vector projVelocity,
+                                   final double speed) {
+        if (player == null || projVelocity == null) {
+            return false;
+        }
+        final double vx = projVelocity.getX();
+        final double vz = projVelocity.getZ();
+        final double len = Math.hypot(vx, vz);
+        if (len < 0.05) {
+            return false;
+        }
+        // Two perpendicular unit vectors: left (-vz, vx) and right (vz, -vx)
+        final double lx = -vz / len;
+        final double lz = vx / len;
+        final double rx = vz / len;
+        final double rz = -vx / len;
+
+        final double leftClear = directionClearance(player, lx, lz);
+        final double rightClear = directionClearance(player, rx, rz);
+        if (leftClear <= 0.0 && rightClear <= 0.0) {
+            return false;
+        }
+        final boolean pickLeft = leftClear >= rightClear;
+        final double ux = pickLeft ? lx : rx;
+        final double uz = pickLeft ? lz : rz;
+        final Location current = player.getLocation();
+        Location target = null;
+        for (final double dist : new double[]{2.4, 1.8, 1.2}) {
+            final Location cand = current.clone().add(ux * dist, 0.0, uz * dist);
+            if (CompanionPathfinder.canStandAt(player.getWorld(),
+                    cand.getBlockX(), cand.getBlockY(), cand.getBlockZ(), closedDoorBlocks)) {
+                target = cand;
+                break;
+            }
+        }
+        if (target == null) {
+            return false;
+        }
+        final UUID id = player.getUniqueId();
+        boothHolds.remove(id);
+        paths.remove(id);
+        reservedByBot.remove(id);
+        dodges.put(id, new DodgeState(target.clone(), System.currentTimeMillis() + 260L));
+        intents.put(id, new Intent(target.clone(), 0.45, Math.min(0.28, speed * 1.05), false, false));
+        return true;
+    }
+
+    public void brake(final Player player) {
         if (player == null) {
             return;
         }
-        intents.remove(player.getUniqueId());
-        paths.remove(player.getUniqueId());
-        dodges.remove(player.getUniqueId());
-        jumpTicks.remove(player.getUniqueId());
-        currentSpeeds.put(player.getUniqueId(), 0.0);
+        final UUID id = player.getUniqueId();
+        boothHolds.remove(id);
+        intents.remove(id);
+        paths.remove(id);
+        reservedByBot.remove(id);
+        dodges.remove(id);
         ServerPlayerInput.stop(player);
-        player.setSprinting(false);
     }
 
-    /** Last-resort safe teleport for a single stuck straggler after pathing fails. */
-    public boolean teleportNear(final Player player, final Location target, final double radius) {
-        if (player == null || target == null || target.getWorld() == null
-                || !target.getWorld().equals(player.getWorld())) {
-            return false;
+    public void forget(final UUID playerId) {
+        boothHolds.remove(playerId);
+        intents.remove(playerId);
+        paths.remove(playerId);
+        reservedByBot.remove(playerId);
+        currentYaws.remove(playerId);
+        dodges.remove(playerId);
+        lastMoveAngles.remove(playerId);
+        lastProgressAt.remove(playerId);
+        lastPositions.remove(playerId);
+        aimLockedUntil.remove(playerId);
+    }
+
+    private void stepBoothHold(final Player player, final BoothHold hold) {
+        final UUID id = player.getUniqueId();
+        final Location current = player.getLocation();
+        final double dx = hold.target().getX() - current.getX();
+        final double dy = hold.target().getY() - current.getY();
+        final double dz = hold.target().getZ() - current.getZ();
+        final double horizDist = Math.hypot(dx, dz);
+
+        double vx = 0.0;
+        double vz = 0.0;
+        if (horizDist > 0.06) {
+            final double stepSpeed = Math.min(hold.speed(), Math.max(0.06, horizDist * 0.45));
+            vx = (dx / horizDist) * stepSpeed;
+            vz = (dz / horizDist) * stepSpeed;
         }
-        for (final double dy : new double[]{0.0, 1.0, -1.0}) {
-            for (final double dx : new double[]{2.5, -2.5, 0.0, 1.5, -1.5}) {
-                for (final double dz : new double[]{2.5, -2.5, 0.0, 1.5, -1.5}) {
-                    final Location candidate = target.clone().add(dx, dy, dz);
-                    if (canStandAt(candidate)) {
-                        player.teleport(candidate);
-                        ServerPlayerInput.grounded(player);
-                        return true;
+        // Anti-knockback brace against the booth's +X back wall when already up on y=73
+        if (hold.braceWallX() && current.getY() >= 72.75) {
+            vx = Math.max(vx, 0.055);
+        }
+        final boolean wantJump = hold.jumpIfLow() && dy > 0.18 && horizDist <= 2.5;
+        final boolean applyLook = !isAimLocked(id);
+        final float yaw = applyLook ? hold.defaultYaw() : current.getYaw();
+        ServerPlayerInput.stepPhysics(player, vx, vz, wantJump, false, yaw, applyLook);
+        if (applyLook) {
+            ServerPlayerInput.syncLook(player, hold.defaultYaw(), hold.defaultPitch());
+        }
+    }
+
+    private void followPath(final Player player, final PathState state) {
+        final UUID id = player.getUniqueId();
+        final Location current = player.getLocation();
+
+        // Advance through already-reached waypoints
+        while (state.index < state.steps.size()) {
+            final PathStep step = state.steps.get(state.index);
+            final boolean isLast = state.index == state.steps.size() - 1;
+            final double dx = (step.x() + 0.5) - current.getX();
+            final double dz = (step.z() + 0.5) - current.getZ();
+            final double dy = Math.abs(step.surfaceY() - current.getY());
+            final double horizDistSq = dx * dx + dz * dz;
+            final double reach = isLast ? Math.max(0.25, state.stopDistance) : 0.48;
+
+            if (horizDistSq <= reach * reach && dy <= 0.85) {
+                if (isLast) {
+                    paths.remove(id);
+                    reservedByBot.remove(id);
+                    ServerPlayerInput.brakePhysics(player);
+                    return;
+                }
+                state.index++;
+                updateReservations(id, state.steps, state.index);
+                continue;
+            }
+
+            // Lookahead skip: if a flat TRAVERSE/DIAGONAL step was slightly overshot
+            // and the next step is already closer, skip ahead smoothly
+            if (!isLast && step.moveType() != MoveType.ASCEND && step.moveType() != MoveType.PARKOUR) {
+                final PathStep next = state.steps.get(state.index + 1);
+                if (Math.abs(next.surfaceY() - current.getY()) <= 0.5) {
+                    final double ndx = (next.x() + 0.5) - current.getX();
+                    final double ndz = (next.z() + 0.5) - current.getZ();
+                    if (ndx * ndx + ndz * ndz < horizDistSq && horizDistSq < 1.2) {
+                        state.index++;
+                        updateReservations(id, state.steps, state.index);
+                        continue;
+                    }
+                }
+            }
+
+            final Location waypoint = step.toLocation(player.getWorld());
+            steerDirect(player, waypoint, isLast ? state.stopDistance : 0.45, state.speed,
+                    step.moveType(), isLast, state.urgent, state.allowSprintJump);
+            return;
+        }
+
+        paths.remove(id);
+        reservedByBot.remove(id);
+        ServerPlayerInput.brakePhysics(player);
+    }
+
+    private void steerDirect(final Player player, final Location waypoint,
+                             final double stopDistance, final double maxSpeed,
+                             final MoveType moveType, final boolean isFinalWaypoint,
+                             final boolean urgent, final boolean allowSprintJump) {
+        final UUID id = player.getUniqueId();
+        final Location current = player.getLocation();
+        final double dx = waypoint.getX() - current.getX();
+        final double dz = waypoint.getZ() - current.getZ();
+        final double horizDist = Math.hypot(dx, dz);
+
+        if (horizDist <= stopDistance && Math.abs(waypoint.getY() - current.getY()) <= 1.0) {
+            intents.remove(id);
+            ServerPlayerInput.brakePhysics(player);
+            return;
+        }
+
+        final Vector dir = horizDist > 0.0001
+                ? new Vector(dx / horizDist, 0.0, dz / horizDist)
+                : new Vector(0.0, 0.0, 0.0);
+
+        // Blend gentle Boids separation + DangerZone push when not executing a tight jump/parkour or urgent booth rush
+        if (!urgent && (moveType == MoveType.TRAVERSE || moveType == MoveType.DIAGONAL)) {
+            final Vector sep = computeSeparation(player);
+            final Vector blobPush = computeDangerZonePush(player);
+            if (sep.lengthSquared() > 0.0001 || blobPush.lengthSquared() > 0.0001) {
+                dir.add(sep.multiply(2.0)).add(blobPush);
+                if (dir.lengthSquared() > 0.0001) {
+                    dir.normalize();
+                }
+            }
+        }
+
+        // Only ease down speed right as we arrive at the final destination (NEVER brake at intermediate waypoints!)
+        final double speedScale;
+        if (moveType == MoveType.PARKOUR) {
+            speedScale = 1.08;
+        } else if (isFinalWaypoint && horizDist < 1.15) {
+            speedScale = Math.min(1.0, Math.max(0.50, horizDist / 1.15));
+        } else {
+            speedScale = 1.0;
+        }
+        final double desiredSpeed = Math.min(0.285, maxSpeed * speedScale);
+        final double desiredVx = dir.getX() * desiredSpeed;
+        final double desiredVz = dir.getZ() * desiredSpeed;
+
+        final boolean aimLocked = isAimLocked(id);
+        final float yaw = smoothYaw(player, dir);
+        final float desiredMoveYaw = (float) Math.toDegrees(Math.atan2(-dir.getX(), dir.getZ()));
+        final float activeYaw = aimLocked ? player.getLocation().getYaw() : yaw;
+        float yawDiff = desiredMoveYaw - activeYaw;
+        while (yawDiff > 180.0f) {
+            yawDiff -= 360.0f;
+        }
+        while (yawDiff < -180.0f) {
+            yawDiff += 360.0f;
+        }
+        final boolean facingForward = Math.abs(yawDiff) <= 30.0f;
+        final boolean sprinting = facingForward && desiredSpeed >= 0.22 && (!isFinalWaypoint || horizDist > 1.35);
+
+        boolean wantJump = false;
+        final double dy = waypoint.getY() - current.getY();
+        if (moveType == MoveType.ASCEND && dy > 0.52 && horizDist <= 1.45) {
+            wantJump = true;
+        } else if (moveType == MoveType.PARKOUR && horizDist >= 1.35) {
+            // Jump right as the bot reaches the takeoff edge of the gap
+            wantJump = !CompanionPathfinder.canWalkOn(player.getWorld(),
+                    (int) Math.floor(current.getX() + dir.getX() * 0.55),
+                    current.getBlockY() - 1,
+                    (int) Math.floor(current.getZ() + dir.getZ() * 0.55),
+                    closedDoorBlocks);
+        } else if (dy > 0.55 && horizDist <= 1.35) {
+            wantJump = true;
+        } else if (allowSprintJump && !aimLocked && facingForward && sprinting && !player.isSneaking()
+                && (moveType == MoveType.TRAVERSE || moveType == MoveType.DIAGONAL)
+                && (horizDist >= 2.8 || !isFinalWaypoint)
+                && Math.abs(dy) <= 0.65
+                && canSprintJumpAhead(player, dir.getX(), dir.getZ())) {
+            // Forward-only sprint-jump allowed strictly during rest, ammo refill & return, booth rush, or breakout!
+            wantJump = true;
+        }
+
+        final ServerPlayerInput.PhysicsResult result = ServerPlayerInput.stepPhysics(
+                player, desiredVx, desiredVz, wantJump, sprinting, yaw, !aimLocked);
+
+        // If we bumped horizontally into a 1-block lip while on ground, jump next tick
+        if (result.horizontalCollision() && result.onGround() && dy > 0.15) {
+            ServerPlayerInput.stepPhysics(player, desiredVx, desiredVz, true, false,
+                    yaw, !aimLocked);
+        }
+
+        checkStuck(player, current);
+    }
+
+    /**
+     * Human line-of-sight path string-pulling: collapses consecutive flat A* grid cells
+     * into direct straight-line sprints across open courtyards (no robotic stair-stepping!).
+     */
+    private List<PathStep> smoothPath(final World world, final List<PathStep> raw, final boolean urgent) {
+        if (raw.size() <= 2) {
+            return raw;
+        }
+        final List<PathStep> out = new ArrayList<>();
+        int anchor = 0;
+        out.add(raw.get(0));
+        while (anchor < raw.size() - 1) {
+            int furthest = anchor + 1;
+            final PathStep startStep = raw.get(anchor);
+            if (isFlatStep(raw.get(anchor + 1))) {
+                final int maxLook = Math.min(raw.size() - 1, anchor + 20);
+                for (int cand = maxLook; cand > anchor + 1; cand--) {
+                    final PathStep endStep = raw.get(cand);
+                    if (!isFlatRange(raw, anchor + 1, cand, startStep.y())) {
+                        continue;
+                    }
+                    if (isStraightFlatCorridorClear(world, startStep, endStep, urgent)) {
+                        furthest = cand;
+                        break;
+                    }
+                }
+            }
+            out.add(raw.get(furthest));
+            anchor = furthest;
+        }
+        return out;
+    }
+
+    private boolean isFlatStep(final PathStep step) {
+        return step.moveType() == MoveType.TRAVERSE || step.moveType() == MoveType.DIAGONAL;
+    }
+
+    private boolean isFlatRange(final List<PathStep> raw, final int from, final int to, final int expectedY) {
+        for (int i = from; i <= to; i++) {
+            final PathStep s = raw.get(i);
+            if (!isFlatStep(s) || s.y() != expectedY) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean isStraightFlatCorridorClear(final World world, final PathStep a,
+                                                final PathStep b, final boolean urgent) {
+        final double ax = a.x() + 0.5;
+        final double az = a.z() + 0.5;
+        final double bx = b.x() + 0.5;
+        final double bz = b.z() + 0.5;
+        final double dx = bx - ax;
+        final double dz = bz - az;
+        final double len = Math.hypot(dx, dz);
+        if (len < 0.5) {
+            return true;
+        }
+        final double ux = dx / len;
+        final double uz = dz / len;
+        // Perpendicular unit vector to check both left/right shoulders of the 0.6-wide player AABB
+        final double px = -uz * 0.34;
+        final double pz = ux * 0.34;
+        final int y = a.y();
+        for (double d = 0.45; d < len; d += 0.45) {
+            final double sx = ax + ux * d;
+            final double sz = az + uz * d;
+            if (!CompanionPathfinder.canStandAt(world, (int) Math.floor(sx), y, (int) Math.floor(sz), closedDoorBlocks)
+                    || !CompanionPathfinder.canStandAt(world, (int) Math.floor(sx + px), y, (int) Math.floor(sz + pz), closedDoorBlocks)
+                    || !CompanionPathfinder.canStandAt(world, (int) Math.floor(sx - px), y, (int) Math.floor(sz - pz), closedDoorBlocks)) {
+                return false;
+            }
+            if (!urgent && !dangerZones.isEmpty()) {
+                for (final DangerZone zone : dangerZones) {
+                    if (Math.abs(y - zone.y()) <= 3.0) {
+                        final double core = Math.max(2.2, zone.avoidRadius() * 0.72);
+                        if (Math.hypot(sx - zone.x(), sz - zone.z()) < core) {
+                            return false;
+                        }
                     }
                 }
             }
         }
-        final Location direct = target.clone();
-        if (canStandAt(direct)) {
-            player.teleport(direct);
-            ServerPlayerInput.grounded(player);
-            return true;
+        return true;
+    }
+
+    /** Verifies clear floor + 3-block headroom ahead before taking off on a flat sprint-jump. */
+    private boolean canSprintJumpAhead(final Player player, final double ux, final double uz) {
+        final World world = player.getWorld();
+        final Location cur = player.getLocation();
+        final int by = cur.getBlockY();
+        for (final double d : new double[]{0.6, 1.5, 2.4}) {
+            final int bx = (int) Math.floor(cur.getX() + ux * d);
+            final int bz = (int) Math.floor(cur.getZ() + uz * d);
+            if (!CompanionPathfinder.canStandAt(world, bx, by, bz, closedDoorBlocks)) {
+                return false;
+            }
+            // Need y+2 passable so we don't bonk our head into a 2-block-tall doorframe
+            if (!world.getBlockAt(bx, by + 2, bz).isPassable()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void checkStuck(final Player player, final Location current) {
+        final UUID id = player.getUniqueId();
+        final long now = System.currentTimeMillis();
+        final Location prev = lastPositions.get(id);
+        if (prev == null || !prev.getWorld().equals(current.getWorld())
+                || prev.distanceSquared(current) > 0.015) {
+            lastPositions.put(id, current.clone());
+            lastProgressAt.put(id, now);
+            return;
+        }
+        if (now - lastProgressAt.getOrDefault(id, now) > STUCK_REPATH_MILLIS) {
+            // Force a clean repath on the next brain tick (never teleport!)
+            paths.remove(id);
+            reservedByBot.remove(id);
+            intents.remove(id);
+            lastProgressAt.put(id, now);
+        }
+    }
+
+    private PathContext buildPathContext(final Player self, final int goalRange, final boolean urgent) {
+        final UUID selfId = self.getUniqueId();
+        final List<Location> allies = allyLocations(self);
+        final Map<Long, Integer> reserved = new HashMap<>();
+        for (final Map.Entry<UUID, Set<Long>> entry : reservedByBot.entrySet()) {
+            if (entry.getKey().equals(selfId)) {
+                continue;
+            }
+            for (final Long key : entry.getValue()) {
+                reserved.merge(key, 1, Integer::sum);
+            }
+        }
+        return new PathContext(closedDoorBlocks, allies, reserved,
+                urgent ? List.of() : dangerZones, goalRange, true);
+    }
+
+    private boolean isUpcomingPathInDanger(final PathState state) {
+        if (dangerZones.isEmpty() || state == null || state.steps == null) {
+            return false;
+        }
+        final int end = Math.min(state.steps.size(), state.index + 5);
+        for (int i = state.index; i < end; i++) {
+            final PathStep step = state.steps.get(i);
+            final double sx = step.x() + 0.5;
+            final double sz = step.z() + 0.5;
+            for (final DangerZone zone : dangerZones) {
+                if (Math.abs(step.y() - zone.y()) > 3.0) {
+                    continue;
+                }
+                final double coreRadius = Math.max(2.2, zone.avoidRadius() * 0.65);
+                if (Math.hypot(sx - zone.x(), sz - zone.z()) < coreRadius) {
+                    return true;
+                }
+            }
         }
         return false;
     }
 
-    private void followPath(final Player player) {
-        final PathState state = paths.get(player.getUniqueId());
-        if (state == null) {
-            return;
+    private Vector computeDangerZonePush(final Player self) {
+        if (dangerZones.isEmpty()) {
+            return new Vector(0.0, 0.0, 0.0);
         }
-        while (state.index < state.waypoints.size()) {
-            final Location waypoint = state.waypoints.get(state.index);
-            final double distanceSquared = player.getLocation().distanceSquared(waypoint);
-            final double stop = state.index == state.waypoints.size() - 1
-                    ? state.stopDistance : 0.45;
-            if (distanceSquared <= stop * stop) {
-                if (state.index == state.waypoints.size() - 1) {
-                    paths.remove(player.getUniqueId());
-                    intents.remove(player.getUniqueId());
-                    brake(player);
-                    return;
-                }
-                state.index++;
+        final Location loc = self.getLocation();
+        double pushX = 0.0;
+        double pushZ = 0.0;
+        for (final DangerZone zone : dangerZones) {
+            if (Math.abs(loc.getY() - zone.y()) > 3.0) {
                 continue;
             }
-            apply(player, new Intent(waypoint, stop, state.speed));
-            return;
-        }
-        paths.remove(player.getUniqueId());
-        intents.remove(player.getUniqueId());
-        brake(player);
-    }
-
-    private void apply(final Player player, final Intent intent) {
-        if (!player.isOnline() || intent.target.getWorld() == null
-                || !intent.target.getWorld().equals(player.getWorld())) {
-            intents.remove(player.getUniqueId());
-            return;
-        }
-        final Location current = player.getLocation();
-        final double fullDistance = current.distance(intent.target);
-        if (fullDistance <= intent.stopDistance) {
-            intents.remove(player.getUniqueId());
-            brake(player);
-            return;
-        }
-
-        final Vector horizontal = intent.target.toVector().subtract(current.toVector());
-        horizontal.setY(0.0);
-        final double horizontalDistance = horizontal.length();
-        if (horizontalDistance < 0.0001) {
-            brake(player);
-            return;
-        }
-        horizontal.normalize();
-        final double desired = intent.speed * Math.min(1.0,
-                Math.max(0.38, horizontalDistance / 1.35));
-        final double speed = accelerate(player.getUniqueId(), desired);
-        final float yaw = smoothYaw(player, horizontal);
-        player.setRotation(yaw, 0.0f);
-        player.setSprinting(speed >= 0.235 && fullDistance > 1.8);
-
-        // One-block step-up: only start the hop once the next waypoint is the
-        // adjacent higher cell (<= 1.0 blocks away). Jumping earlier would
-        // lift the body above flat ground with no support underneath.
-        // Once a hop is in progress, finish the remaining 0.34-block lifts even
-        // though the target delta becomes smaller than 0.65 after the first lift.
-        if (jumpTicks.getOrDefault(player.getUniqueId(), 0) > 0) {
-            if (intent.target.getY() > current.getY() + 0.05
-                    && continueOrStartJump(player, current, intent.target)) {
-                return;
+            final double dx = loc.getX() - zone.x();
+            final double dz = loc.getZ() - zone.z();
+            final double dist = Math.hypot(dx, dz);
+            final double pushRadius = Math.max(2.6, zone.avoidRadius() * 0.72);
+            if (dist >= pushRadius) {
+                continue;
             }
-            jumpTicks.remove(player.getUniqueId());
-        }
-        if (intent.target.getY() > current.getY() + 0.65 && horizontalDistance <= 1.0
-                && continueOrStartJump(player, current, intent.target)) {
-            return;
-        }
-        // One-block drop: descend in small visual steps while moving into the
-        // lower cell, instead of floating at the old Y forever.
-        if (intent.target.getY() < current.getY() - 0.05) {
-            final Location drop = current.clone().add(horizontal.clone().multiply(
-                    Math.min(speed, horizontalDistance)));
-            drop.setY(Math.max(intent.target.getY(), current.getY() - 0.36));
-            if (hasRoomAt(drop)) {
-                player.teleport(drop);
-                ServerPlayerInput.grounded(player);
-                updateProgress(player, current);
-                return;
-            }
-            // Still straddling the upper ledge: a real player walks off the
-            // edge first (briefly unsupported) and only then falls. A pure
-            // canStandAt check refuses that step forever, so allow horizontal
-            // motion at the current level while the body has room and the
-            // planned drop target is below.
-            final Location edgeStep = current.clone().add(horizontal.clone().multiply(
-                    Math.min(speed, horizontalDistance)));
-            if (hasRoomAt(edgeStep) && !canStandAt(edgeStep)) {
-                player.teleport(edgeStep);
-                ServerPlayerInput.grounded(player);
-                updateProgress(player, current);
-                return;
-            }
-        }
-
-        final double stepDistance = Math.min(speed, horizontalDistance);
-        final Location candidate = current.clone().add(horizontal.clone().multiply(stepDistance));
-        if (canStandAt(candidate) || (intent.target.getY() > current.getY() + 0.65
-                && hasRoomAt(candidate))) {
-            // While stepping up, briefly straddling the lower column is fine as
-            // long as one foot corner overlaps the higher block (any support).
-            player.teleport(candidate);
-            ServerPlayerInput.grounded(player);
-            updateProgress(player, current);
-            return;
-        }
-        // A diagonal corner can fail the square-body test while a smaller
-        // forward nudge is safe; try that before declaring a stuck tick.
-        if (!nudgeForward(player, current, horizontal)) {
-            currentSpeeds.put(player.getUniqueId(), 0.0);
-        }
-        updateProgress(player, current);
-    }
-
-    /**
-     * Three short vertical steps (0.34 blocks each) over three ticks; no
-     * horizontal movement until the feet clear the higher block. The current
-     * column is air from the feet upward and the destination column has support
-     * one block lower, so this cannot clip through a wall.
-     */
-    private boolean continueOrStartJump(final Player player, final Location current,
-                                        final Location target) {
-        final Integer remaining = jumpTicks.get(player.getUniqueId());
-        if (remaining != null && remaining > 0) {
-            final double nextY = Math.min(target.getY(), current.getY() + 0.34);
-            final Location lift = current.clone();
-            lift.setY(nextY);
-            if (hasRoomAt(lift)) {
-                player.teleport(lift);
-            }
-            player.setSprinting(false);
-            if (remaining <= 1) {
-                jumpTicks.remove(player.getUniqueId());
+            if (dist < 0.05) {
+                final double angle = (self.getUniqueId().hashCode() & 0xFF) * (Math.PI * 2.0 / 256.0);
+                pushX += Math.cos(angle) * 0.85;
+                pushZ += Math.sin(angle) * 0.85;
             } else {
-                jumpTicks.put(player.getUniqueId(), remaining - 1);
+                final double strength = ((pushRadius - dist) / pushRadius) * 0.95;
+                pushX += (dx / dist) * strength;
+                pushZ += (dz / dist) * strength;
             }
-            return true;
         }
-        if (!player.isOnGround()) {
-            return false;
-        }
-        final Location first = current.clone();
-        first.setY(current.getY() + 0.34);
-        if (!hasRoomAt(first)) {
-            return false;
-        }
-        player.teleport(first);
-        player.setSprinting(false);
-        jumpTicks.put(player.getUniqueId(), 2);
-        return true;
+        return new Vector(pushX, 0.0, pushZ);
     }
 
-    private double accelerate(final UUID playerId, final double desired) {
-        final double current = currentSpeeds.getOrDefault(playerId, 0.0);
-        double next;
-        if (current < desired) {
-            next = Math.min(desired, current + ACCEL);
-        } else {
-            next = Math.max(desired, current - DECEL);
+    private void updateReservations(final UUID botId, final List<PathStep> steps, final int startIndex) {
+        final Set<Long> tiles = new HashSet<>();
+        final int end = Math.min(steps.size(), startIndex + 8);
+        for (int i = startIndex; i < end; i++) {
+            tiles.add(steps.get(i).blockKey());
         }
-        currentSpeeds.put(playerId, next);
-        return next;
+        reservedByBot.put(botId, tiles);
+    }
+
+    private List<Location> allyLocations(final Player self) {
+        final List<Location> result = new ArrayList<>();
+        for (final Player other : activeCompanions) {
+            if (other != null && other.isOnline()
+                    && !other.getUniqueId().equals(self.getUniqueId())
+                    && other.getWorld().equals(self.getWorld())) {
+                result.add(other.getLocation());
+            }
+        }
+        return result;
+    }
+
+    private Vector computeSeparation(final Player self) {
+        final Location loc = self.getLocation();
+        double pushX = 0.0;
+        double pushZ = 0.0;
+        final double radiusSq = ALLY_SEPARATION_RADIUS * ALLY_SEPARATION_RADIUS;
+        for (final Player other : activeCompanions) {
+            if (other == null || !other.isOnline()
+                    || other.getUniqueId().equals(self.getUniqueId())
+                    || !other.getWorld().equals(self.getWorld())) {
+                continue;
+            }
+            final double dx = loc.getX() - other.getLocation().getX();
+            final double dz = loc.getZ() - other.getLocation().getZ();
+            final double distSq = dx * dx + dz * dz;
+            if (distSq >= radiusSq) {
+                continue;
+            }
+            if (distSq < 0.0001) {
+                // Deterministic tie-breaker when two bots start on the exact same spot
+                final double angle = (self.getUniqueId().hashCode() & 0xFF) * (Math.PI * 2.0 / 256.0);
+                pushX += Math.cos(angle) * ALLY_SEPARATION_STRENGTH;
+                pushZ += Math.sin(angle) * ALLY_SEPARATION_STRENGTH;
+            } else {
+                final double dist = Math.sqrt(distSq);
+                final double strength = ((ALLY_SEPARATION_RADIUS - dist) / ALLY_SEPARATION_RADIUS)
+                        * ALLY_SEPARATION_STRENGTH;
+                pushX += (dx / dist) * strength;
+                pushZ += (dz / dist) * strength;
+            }
+        }
+        return new Vector(pushX, 0.0, pushZ);
+    }
+
+    /** Measures how open a ray stays out to 6 blocks so kiting avoids dead-end alcoves. */
+    private double deepOpenClearance(final Player player, final double ux, final double uz) {
+        final World world = player.getWorld();
+        final Location current = player.getLocation();
+        double open = 0.0;
+        for (final double dist : new double[]{3.2, 4.4, 5.6}) {
+            final int bx = (int) Math.floor(current.getX() + ux * dist);
+            final int by = current.getBlockY();
+            final int bz = (int) Math.floor(current.getZ() + uz * dist);
+            if (CompanionPathfinder.canStandAt(world, bx, by, bz, closedDoorBlocks)
+                    || CompanionPathfinder.canStandAt(world, bx, by + 1, bz, closedDoorBlocks)
+                    || CompanionPathfinder.canStandAt(world, bx, by - 1, bz, closedDoorBlocks)) {
+                open += 1.0 / 3.0;
+            } else {
+                break;
+            }
+        }
+        return open;
+    }
+
+    private double directionClearance(final Player player, final double ux, final double uz) {
+        final World world = player.getWorld();
+        final Location current = player.getLocation();
+        double score = 1.0;
+        for (double dist = 0.6; dist <= 2.6; dist += 0.65) {
+            final int bx = (int) Math.floor(current.getX() + ux * dist);
+            final int by = current.getBlockY();
+            final int bz = (int) Math.floor(current.getZ() + uz * dist);
+            if (CompanionPathfinder.canStandAt(world, bx, by, bz, closedDoorBlocks)) {
+                continue;
+            }
+            if (CompanionPathfinder.canStandAt(world, bx, by + 1, bz, closedDoorBlocks)) {
+                score = Math.min(score, 0.6);
+                continue;
+            }
+            if (CompanionPathfinder.canStandAt(world, bx, by - 1, bz, closedDoorBlocks)) {
+                score = Math.min(score, 0.7);
+                continue;
+            }
+            return 0.0;
+        }
+        return score;
     }
 
     private float smoothYaw(final Player player, final Vector direction) {
+        if (direction.lengthSquared() < 0.0001) {
+            return currentYaws.getOrDefault(player.getUniqueId(), player.getLocation().getYaw());
+        }
         final float desired = (float) Math.toDegrees(Math.atan2(-direction.getX(), direction.getZ()));
         final float previous = currentYaws.getOrDefault(player.getUniqueId(),
                 player.getLocation().getYaw());
@@ -493,226 +1182,13 @@ public final class CompanionNavigator {
         while (delta < -180.0f) {
             delta += 360.0f;
         }
-        final float maxTurn = 28.0f;
+        final float maxTurn = 30.0f;
         final float yaw = previous + Math.max(-maxTurn, Math.min(maxTurn, delta));
         currentYaws.put(player.getUniqueId(), yaw);
         return yaw;
     }
 
-    private void updateProgress(final Player player, final Location before) {
-        final long now = System.currentTimeMillis();
-        final Location previous = lastPositions.put(player.getUniqueId(), before.clone());
-        if (previous == null || previous.distanceSquared(before) > 0.0004) {
-            lastProgressAt.put(player.getUniqueId(), now);
-        } else if (now - lastProgressAt.getOrDefault(player.getUniqueId(), now) > 1_200L
-                && now - lastNudgeAt.getOrDefault(player.getUniqueId(), 0L) > 450L
-                && jumpTicks.getOrDefault(player.getUniqueId(), 0) <= 0) {
-            final Location current = player.getLocation();
-            final Vector direction = intents.containsKey(player.getUniqueId())
-                    ? intents.get(player.getUniqueId()).target.toVector()
-                    .subtract(current.toVector()).setY(0)
-                    : new Vector(0, 0, 0);
-            if (direction.lengthSquared() > 0.0001 && nudgeForward(player, current, direction.normalize())) {
-                lastNudgeAt.put(player.getUniqueId(), now);
-                lastProgressAt.put(player.getUniqueId(), now);
-            }
-        }
-    }
-
-    private boolean nudgeForward(final Player player, final Location current, final Vector direction) {
-        for (final double step : new double[]{0.30, 0.48}) {
-            final Location candidate = current.clone().add(direction.clone().multiply(step));
-            if (canStandAt(candidate)) {
-                player.teleport(candidate);
-                ServerPlayerInput.grounded(player);
-                return true;
-            }
-            final Location raised = candidate.clone().add(0.0, 1.0, 0.0);
-            if (hasRoomAt(raised) && hasSupportAt(raised)) {
-                player.teleport(raised);
-                ServerPlayerInput.grounded(player);
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private final List<Location> smoothPath(final World world, final List<Location> raw,
-                                            final Location actualStart) {
-        if (raw.size() <= 2) {
-            return raw;
-        }
-        final List<Location> result = new ArrayList<>();
-        int anchor = 0;
-        result.add(raw.get(0));
-        while (anchor < raw.size() - 1) {
-            int farthest = raw.size() - 1;
-            // The first shortcut must be validated from where the player really
-            // is, not from the cell centre. Off-centre positions otherwise
-            // "shortcut" through a wall corner that the centre line clears.
-            final Location from = anchor == 0 ? actualStart : raw.get(anchor);
-            while (farthest > anchor + 1
-                    && !sameLevelClear(world, from, raw.get(farthest))) {
-                farthest--;
-            }
-            if (anchor == 0 && !sameLevelClear(world, from, raw.get(farthest))) {
-                // No straight seg
-                return raw;
-            }
-            result.add(raw.get(farthest));
-            anchor = farthest;
-        }
-        return result;
-    }
-
-    /** True when a straight, same-level run is clear for the whole body. */
-    private boolean sameLevelClear(final World world, final Location from, final Location to) {
-        if (from.getWorld() != world || to.getWorld() != world
-                || Math.abs(from.getY() - to.getY()) > 0.01) {
-            return false;
-        }
-        final double dx = to.getX() - from.getX();
-        final double dz = to.getZ() - from.getZ();
-        final double distance = Math.hypot(dx, dz);
-        final int steps = Math.max(1, (int) Math.ceil(distance / 0.30));
-        for (int i = 1; i <= steps; i++) {
-            final double t = (double) i / steps;
-            final Location sample = new Location(world, from.getX() + dx * t,
-                    from.getY(), from.getZ() + dz * t);
-            // Centre support (not merely a corner) keeps a smoothed shortcut
-            // away from ledges and one-block holes.
-            if (!hasRoomAt(sample) || !hasCenterSupportAt(sample)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private double directionClearance(final Player player, final double ux, final double uz) {
-        final Location current = player.getLocation();
-        double score = 1.0;
-        for (double distance = 0.45; distance <= 2.65; distance += 0.45) {
-            final Location sample = current.clone().add(ux * distance, 0.0, uz * distance);
-            if (canStandAt(sample)) {
-                continue;
-            }
-            final Location raised = sample.clone().add(0.0, 1.0, 0.0);
-            if (hasRoomAt(raised) && hasSupportAt(raised)) {
-                score = Math.min(score, 0.55);
-                continue;
-            }
-            return 0.0;
-        }
-        return score;
-    }
-
-    private boolean canStandAt(final Location location) {
-        return location != null && hasRoomAt(location) && hasAnySupportAt(location);
-    }
-
-    private boolean hasRoomAt(final Location location) {
-        if (location == null || location.getWorld() == null) {
-            return false;
-        }
-        final World world = location.getWorld();
-        final double y = location.getY();
-        for (final double dx : new double[]{-BODY_RADIUS, BODY_RADIUS}) {
-            for (final double dz : new double[]{-BODY_RADIUS, BODY_RADIUS}) {
-                final Block feet = world.getBlockAt(
-                        floor(location.getX() + dx), floor(y), floor(location.getZ() + dz));
-                final Block head = world.getBlockAt(
-                        floor(location.getX() + dx), floor(y) + 1,
-                        floor(location.getZ() + dz));
-                if (!feet.isPassable() || !head.isPassable()) {
-                    return false;
-                }
-            }
-        }
-        return true;
-    }
-
-    private boolean hasSupportAt(final Location location) {
-        if (location == null || location.getWorld() == null) {
-            return false;
-        }
-        final World world = location.getWorld();
-        for (final double dx : new double[]{-BODY_RADIUS, BODY_RADIUS}) {
-            for (final double dz : new double[]{-BODY_RADIUS, BODY_RADIUS}) {
-                final Block below = world.getBlockAt(
-                        floor(location.getX() + dx), floor(location.getY()) - 1,
-                        floor(location.getZ() + dz));
-                if (!below.getType().isSolid()) {
-                    return false;
-                }
-            }
-        }
-        return true;
-    }
-
-    /**
-     * At least one corner of the 0.6-wide body footprint has a solid block
-     * directly below. This is what lets a landing body straddle the lower and
-     * higher columns of a one-block step; flat-ground standing still has all
-     * four corners supported.
-     */
-    private boolean hasAnySupportAt(final Location location) {
-        if (location == null || location.getWorld() == null) {
-            return false;
-        }
-        final World world = location.getWorld();
-        final int y = floor(location.getY()) - 1;
-        for (final double dx : new double[]{-BODY_RADIUS, BODY_RADIUS}) {
-            for (final double dz : new double[]{-BODY_RADIUS, BODY_RADIUS}) {
-                final Block below = world.getBlockAt(
-                        floor(location.getX() + dx), y, floor(location.getZ() + dz));
-                if (below.getType().isSolid()) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    /** Strict centre-column support used by path smoothing (never hug ledges). */
-    private boolean hasCenterSupportAt(final Location location) {
-        if (location == null || location.getWorld() == null) {
-            return false;
-        }
-        final Block below = location.getWorld().getBlockAt(
-                floor(location.getX()), floor(location.getY()) - 1,
-                floor(location.getZ()));
-        return below.getType().isSolid();
-    }
-
-    private static int floor(final double value) {
-        return (int) Math.floor(value);
-    }
-
-    public void brake(final Player player) {
-        if (player == null) {
-            return;
-        }
-        intents.remove(player.getUniqueId());
-        paths.remove(player.getUniqueId());
-        dodges.remove(player.getUniqueId());
-        jumpTicks.remove(player.getUniqueId());
-        currentSpeeds.put(player.getUniqueId(), 0.0);
-        ServerPlayerInput.stop(player);
-        player.setSprinting(false);
-        final Vector velocity = player.getVelocity();
-        player.setVelocity(new Vector(0.0, velocity.getY(), 0.0));
-    }
-
-    public void forget(final UUID playerId) {
-        intents.remove(playerId);
-        paths.remove(playerId);
-        lastProgressAt.remove(playerId);
-        lastPositions.remove(playerId);
-        lastNudgeAt.remove(playerId);
-        currentSpeeds.remove(playerId);
-        currentYaws.remove(playerId);
-        jumpTicks.remove(playerId);
-        dodges.remove(playerId);
-        lastMoveAngles.remove(playerId);
+    private boolean isAimLocked(final UUID id) {
+        return System.currentTimeMillis() < aimLockedUntil.getOrDefault(id, 0L);
     }
 }
