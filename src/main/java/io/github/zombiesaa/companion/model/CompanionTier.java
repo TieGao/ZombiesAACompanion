@@ -1,0 +1,119 @@
+package io.github.zombiesaa.companion.model;
+
+import java.util.EnumSet;
+import java.util.Locale;
+import java.util.Set;
+
+/**
+ * Difficulty tier for one companion. Values are remake defaults, deliberately
+ * conservative and fully configurable; they never modify health, damage, speed
+ * or gold multipliers.
+ */
+public enum CompanionTier {
+    LOW("low", "Low / Trainee", "低档 / 见习",
+            6.0, 450L, 10, 0.25, 700L, 800L,
+            EnumSet.of(CompanionAbility.FOLLOW_OWNER, CompanionAbility.SHOOT,
+                    CompanionAbility.AUTO_RELOAD, CompanionAbility.FOLLOW_ORDERS)),
+    MID("mid", "Mid / Skilled", "中档 / 熟练",
+            3.5, 300L, 6, 0.55, 500L, 600L,
+            EnumSet.of(CompanionAbility.FOLLOW_OWNER, CompanionAbility.SHOOT,
+                    CompanionAbility.AUTO_RELOAD, CompanionAbility.FOLLOW_ORDERS,
+                    CompanionAbility.HEADSHOT, CompanionAbility.WEAPON_SWITCH,
+                    CompanionAbility.COMBAT_SKILLS, CompanionAbility.REVIVE,
+                    CompanionAbility.REPAIR_WINDOWS, CompanionAbility.OPEN_DOORS,
+                    CompanionAbility.AUTO_REFILL)),
+    HIGH("high", "High / Elite", "高档 / 精英",
+            1.8, 180L, 3, 0.80, 300L, 350L,
+            EnumSet.of(CompanionAbility.FOLLOW_OWNER, CompanionAbility.SHOOT,
+                    CompanionAbility.AUTO_RELOAD, CompanionAbility.FOLLOW_ORDERS,
+                    CompanionAbility.HEADSHOT, CompanionAbility.WEAPON_SWITCH,
+                    CompanionAbility.COMBAT_SKILLS, CompanionAbility.REVIVE,
+                    CompanionAbility.REPAIR_WINDOWS, CompanionAbility.OPEN_DOORS,
+                    CompanionAbility.AUTO_REFILL, CompanionAbility.DODGE,
+                    CompanionAbility.KNIFE_BLOCK, CompanionAbility.PICKUP_POWERUPS,
+                    CompanionAbility.ECONOMY, CompanionAbility.LUCKY_CHEST)),
+    EXTREME("extreme", "Extreme / Grandmaster", "极限档 / 宗师",
+            0.8, 90L, 1, 0.95, 150L, 180L,
+            EnumSet.allOf(CompanionAbility.class));
+
+    private final String id;
+    private final String english;
+    private final String chinese;
+    private final double aimErrorDegrees;
+    private final long reactionDelayMillis;
+    private final int decisionIntervalTicks;
+    private final double headshotBias;
+    private final long dodgeReactionMillis;
+    private final long blockReactionMillis;
+    private final Set<CompanionAbility> defaultAbilities;
+
+    CompanionTier(final String id, final String english, final String chinese,
+                  final double aimErrorDegrees, final long reactionDelayMillis,
+                  final int decisionIntervalTicks, final double headshotBias,
+                  final long dodgeReactionMillis, final long blockReactionMillis,
+                  final Set<CompanionAbility> defaultAbilities) {
+        this.id = id;
+        this.english = english;
+        this.chinese = chinese;
+        this.aimErrorDegrees = aimErrorDegrees;
+        this.reactionDelayMillis = reactionDelayMillis;
+        this.decisionIntervalTicks = decisionIntervalTicks;
+        this.headshotBias = headshotBias;
+        this.dodgeReactionMillis = dodgeReactionMillis;
+        this.blockReactionMillis = blockReactionMillis;
+        this.defaultAbilities = Set.copyOf(defaultAbilities);
+    }
+
+    public String id() {
+        return id;
+    }
+
+    public String displayName(final boolean chinese) {
+        return chinese ? this.chinese : english;
+    }
+
+    public double aimErrorDegrees() {
+        return aimErrorDegrees;
+    }
+
+    public long reactionDelayMillis() {
+        return reactionDelayMillis;
+    }
+
+    public int decisionIntervalTicks() {
+        return decisionIntervalTicks;
+    }
+
+    public double headshotBias() {
+        return headshotBias;
+    }
+
+    public long dodgeReactionMillis() {
+        return dodgeReactionMillis;
+    }
+
+    public long blockReactionMillis() {
+        return blockReactionMillis;
+    }
+
+    public Set<CompanionAbility> defaultAbilities() {
+        return defaultAbilities;
+    }
+
+    public EnumSet<CompanionAbility> effectiveAbilities() {
+        return EnumSet.copyOf(defaultAbilities);
+    }
+
+    public static CompanionTier byId(final String raw) {
+        if (raw == null) {
+            return null;
+        }
+        final String normalized = raw.trim().toLowerCase(Locale.ROOT);
+        for (final CompanionTier tier : values()) {
+            if (tier.id.equals(normalized)) {
+                return tier;
+            }
+        }
+        return null;
+    }
+}

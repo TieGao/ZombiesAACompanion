@@ -1,0 +1,37 @@
+# ZombiesAA Companion extension.
+#
+# The main ZombiesAA plugin only exposes an API; every AI/container/menu
+# decision lives in this plugin. Better StressBots is an optional external
+# plugin used as the fake-player container (Apache-2.0, not bundled).
+
+companion:
+  enabled: true
+  # auto | better-stressbots | none
+  container: auto
+  # party-leader | first-player
+  owner-policy: party-leader
+  auto-join: true
+  spawn-at: GAME_START
+  despawn-at: SESSION_END
+  max-companions: 3
+  allowed-maps: [aa]
+  chat-commands: true
+  # Companion players are real participants. With the default false a solo
+  # human cannot select Normal/RIP with only one companion (the game requires
+  # 3 players); enable more slots instead. allow-solo-normal is a reserved
+  # placeholder for a future main-plugin rule and currently does not relax it.
+  count-toward-difficulty: true
+  allow-solo-normal: false
+  slots:
+    - enabled: true
+      name: AICompanion
+      tier: EXTREME
+      abilities: {}
+    - enabled: true
+      name: AICompanion2
+      tier: EXTREME
+      abilities: {}
+    - enabled: true
+      name: AICompanion3
+      tier: EXTREME
+      abilities: {}
