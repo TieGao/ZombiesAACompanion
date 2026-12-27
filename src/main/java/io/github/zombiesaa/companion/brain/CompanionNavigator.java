@@ -50,7 +50,7 @@ public final class CompanionNavigator {
     }
 
     private record BoothHold(Location target, double speed, boolean jumpIfLow,
-                             boolean braceWallX, float defaultYaw, float defaultPitch,
+                             boolean braceWallX, int braceCornerZ, float defaultYaw, float defaultPitch,
                              long untilMillis) {
     }
 
@@ -97,6 +97,7 @@ public final class CompanionNavigator {
     private final Map<UUID, Long> lastProgressAt = new HashMap<>();
     private final Map<UUID, Location> lastPositions = new HashMap<>();
     private final Map<UUID, Long> aimLockedUntil = new HashMap<>();
+    private final Set<UUID> pendingLipJump = new HashSet<>();
 
     // Per-tick shared world state refreshed by CompanionManager before ticking bots
     private Set<Long> closedDoorBlocks = Set.of();
@@ -144,6 +145,34 @@ public final class CompanionNavigator {
         ServerPlayerInput.syncLocale(bot, reference);
     }
 
+    public void applyClassicSteveSkin(final Player bot) {
+        ServerPlayerInput.applyClassicSteveSkin(bot);
+    }
+
+    /** Synchronizes navigator's tracked yaw after an external smooth aim turn so movement never snaps back. */
+    public void syncYaw(final Player player, final float yaw) {
+        if (player != null) {
+            currentYaws.put(player.getUniqueId(), yaw);
+        }
+    }
+
+    /**
+     * Returns true while the bot is actively midair during a forward sprint-jump
+     * (or on a sprint-jump path while sprinting forward off the ground).
+     * Brain combat/glance routines use this to avoid unnatural midair head snaps.
+     */
+    public boolean isSprintJumping(final Player player) {
+        if (player == null || !player.isOnline()) {
+            return false;
+        }
+        final UUID id = player.getUniqueId();
+        final PathState path = paths.get(id);
+        final Intent intent = intents.get(id);
+        final boolean onSprintJumpRoute = (path != null && path.allowSprintJump)
+                || (intent != null && intent.allowSprintJump);
+        return onSprintJumpRoute && (!player.isOnGround() || player.isSprinting());
+    }
+
     /** Suppresses movement yaw override briefly while the bot is actively aiming at a zombie. */
     public void lockAimBriefly(final Player player, final long durationMillis) {
         if (player != null) {
@@ -156,15 +185,23 @@ public final class CompanionNavigator {
         moveToward(player, target, stopDistance, speed, Math.max(1, (int) Math.floor(stopDistance)));
     }
 
-    /**
-     * Precision spot-hold controller for the Park Entrance late-game booth (y=73 ledge):
-     * suppresses normal ally Boids repulsion (so 3 companions never push each other off
-     * the booth!), optionally hops up onto the trapdoor/ledge, and applies gentle wall-brace
-     * force against knockback so bots stay tucked inside the 3.0m mutual-revive zone.
-     */
     public void holdExactSpot(final Player player, final Location target, final double speed,
                               final boolean jumpIfLow, final boolean braceWallX,
                               final float defaultYaw, final float defaultPitch,
+                              final long durationMillis) {
+        holdExactSpot(player, target, speed, jumpIfLow, braceWallX, 0, defaultYaw, defaultPitch, durationMillis);
+    }
+
+    /**
+     * Precision spot-hold controller for the Park Entrance late-game booth (y=73 ledge):
+     * suppresses normal ally Boids repulsion (so 3 companions never push each other off
+     * the booth!), optionally hops up onto the trapdoor/ledge, and applies world-space
+     * wall+corner brace force (+X back wall + optional ±Z corner wall) completely
+     * independent of where the bot is aiming so it stays wedged safely inside the corner!
+     */
+    public void holdExactSpot(final Player player, final Location target, final double speed,
+                              final boolean jumpIfLow, final boolean braceWallX,
+                              final int braceCornerZ, final float defaultYaw, final float defaultPitch,
                               final long durationMillis) {
         if (player == null || target == null || target.getWorld() == null
                 || !target.getWorld().equals(player.getWorld())) {
@@ -175,7 +212,7 @@ public final class CompanionNavigator {
         intents.remove(id);
         dodges.remove(id);
         reservedByBot.remove(id);
-        boothHolds.put(id, new BoothHold(target.clone(), speed, jumpIfLow, braceWallX,
+        boothHolds.put(id, new BoothHold(target.clone(), speed, jumpIfLow, braceWallX, braceCornerZ,
                 defaultYaw, defaultPitch, System.currentTimeMillis() + Math.max(150L, durationMillis)));
     }
 
@@ -701,6 +738,8 @@ public final class CompanionNavigator {
         lastProgressAt.remove(playerId);
         lastPositions.remove(playerId);
         aimLockedUntil.remove(playerId);
+        pendingLipJump.remove(playerId);
+        ServerPlayerInput.forget(playerId);
     }
 
     private void stepBoothHold(final Player player, final BoothHold hold) {
@@ -713,22 +752,49 @@ public final class CompanionNavigator {
 
         double vx = 0.0;
         double vz = 0.0;
-        if (horizDist > 0.06) {
-            final double stepSpeed = Math.min(hold.speed(), Math.max(0.06, horizDist * 0.45));
+        if (horizDist > 0.04) {
+            final double stepSpeed = Math.min(hold.speed(), Math.max(0.08, horizDist * 0.55));
             vx = (dx / horizDist) * stepSpeed;
             vz = (dz / horizDist) * stepSpeed;
         }
-        // Anti-knockback brace against the booth's +X back wall when already up on y=73
+        // World-space corner brace on y=73 booth ledge (exact world-space equivalent of client A+S
+        // corner lock, completely independent of where the bot is aiming/rotating!):
+        //   - Always push firmly into +X back wall so knockback never kicks the bot off the counter.
+        //   - Push into +Z (south safe corner) or -Z (north Giant DPS corner) when braceCornerZ != 0.
         if (hold.braceWallX() && current.getY() >= 72.75) {
-            vx = Math.max(vx, 0.055);
+            vx = Math.max(vx, 0.14);
+            if (hold.braceCornerZ() > 0) {
+                vz = Math.max(vz, 0.12);
+            } else if (hold.braceCornerZ() < 0) {
+                vz = Math.min(vz, -0.12);
+            }
         }
         final boolean wantJump = hold.jumpIfLow() && dy > 0.18 && horizDist <= 2.5;
         final boolean applyLook = !isAimLocked(id);
-        final float yaw = applyLook ? hold.defaultYaw() : current.getYaw();
+        final float curYaw = current.getYaw();
+        final float curPitch = current.getPitch();
+        float yaw = curYaw;
+        float pitch = curPitch;
+        if (applyLook) {
+            yaw = stepAngle(curYaw, hold.defaultYaw(), 22.0f);
+            pitch = curPitch + Math.max(-16.0f, Math.min(16.0f, hold.defaultPitch() - curPitch));
+            currentYaws.put(id, yaw);
+        }
         ServerPlayerInput.stepPhysics(player, vx, vz, wantJump, false, yaw, applyLook);
         if (applyLook) {
-            ServerPlayerInput.syncLook(player, hold.defaultYaw(), hold.defaultPitch());
+            ServerPlayerInput.syncLook(player, yaw, pitch);
         }
+    }
+
+    private static float stepAngle(final float current, final float target, final float maxStep) {
+        float delta = target - current;
+        while (delta > 180.0f) {
+            delta -= 360.0f;
+        }
+        while (delta < -180.0f) {
+            delta += 360.0f;
+        }
+        return current + Math.max(-maxStep, Math.min(maxStep, delta));
     }
 
     private void followPath(final Player player, final PathState state) {
@@ -842,7 +908,7 @@ public final class CompanionNavigator {
         final boolean facingForward = Math.abs(yawDiff) <= 30.0f;
         final boolean sprinting = facingForward && desiredSpeed >= 0.22 && (!isFinalWaypoint || horizDist > 1.35);
 
-        boolean wantJump = false;
+        boolean wantJump = pendingLipJump.remove(id);
         final double dy = waypoint.getY() - current.getY();
         if (moveType == MoveType.ASCEND && dy > 0.52 && horizDist <= 1.45) {
             wantJump = true;
@@ -856,6 +922,7 @@ public final class CompanionNavigator {
         } else if (dy > 0.55 && horizDist <= 1.35) {
             wantJump = true;
         } else if (allowSprintJump && !aimLocked && facingForward && sprinting && !player.isSneaking()
+                && !player.isHandRaised() && !player.isBlocking()
                 && (moveType == MoveType.TRAVERSE || moveType == MoveType.DIAGONAL)
                 && (horizDist >= 2.8 || !isFinalWaypoint)
                 && Math.abs(dy) <= 0.65
@@ -867,10 +934,9 @@ public final class CompanionNavigator {
         final ServerPlayerInput.PhysicsResult result = ServerPlayerInput.stepPhysics(
                 player, desiredVx, desiredVz, wantJump, sprinting, yaw, !aimLocked);
 
-        // If we bumped horizontally into a 1-block lip while on ground, jump next tick
+        // If we bumped horizontally into a 1-block lip while on ground, schedule a jump for the NEXT tick (never double-step!)
         if (result.horizontalCollision() && result.onGround() && dy > 0.15) {
-            ServerPlayerInput.stepPhysics(player, desiredVx, desiredVz, true, false,
-                    yaw, !aimLocked);
+            pendingLipJump.add(id);
         }
 
         checkStuck(player, current);

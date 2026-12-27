@@ -1,0 +1,332 @@
+package io.github.zombiesaa.companion.brain;
+
+import io.github.zombiesaa.api.CompanionActions;
+import io.github.zombiesaa.api.GameView;
+import io.github.zombiesaa.companion.model.CompanionAbility;
+import io.github.zombiesaa.companion.session.CompanionHandle;
+import io.github.zombiesaa.core.content.SkillType;
+import io.github.zombiesaa.core.content.WeaponFamily;
+import io.github.zombiesaa.core.content.WeaponType;
+import io.github.zombiesaa.core.session.GamePlayer;
+import io.github.zombiesaa.core.session.WeaponState;
+import org.bukkit.Location;
+import org.bukkit.entity.LivingEntity;
+import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
+
+/**
+ * Weapon priority ranking, gun-swap selection, ammo refill checks, Lucky Chest
+ * reward evaluation, and progression slot helpers for {@link CompanionBrain}.
+ */
+final class CompanionWeaponInventory {
+    private CompanionWeaponInventory() {
+    }
+
+    static boolean isRefillWorthyWeapon(final WeaponType weapon) {
+        if (weapon == null || !weapon.isFirearm()) {
+            return false;
+        }
+        return switch (weapon.getFamily()) {
+            case ZAPPER -> true;
+            case RAINBOW_RIFLE, GOLD_DIGGER -> weapon.getUpgradeLevel() > 0;
+            default -> false;
+        };
+    }
+
+    static double totalAmmoRatio(final WeaponType weapon, final WeaponState state) {
+        final int maxTotal = Math.max(1, weapon.getMagazineSize() + weapon.getReserveAmmo());
+        final int curTotal = Math.max(0, state.getAmmoInMagazine() + state.getReserveAmmo());
+        return Math.min(1.0, (double) curTotal / maxTotal);
+    }
+
+    static boolean needsAnyLateRefill(final CompanionActions actions, final Player bot, final GamePlayer gp) {
+        for (int slot = 0; slot < 9; slot++) {
+            final WeaponType weapon = actions.weaponOf(bot.getInventory().getItem(slot));
+            if (!isRefillWorthyWeapon(weapon)) {
+                continue;
+            }
+            final WeaponState state = gp.getWeapon(weapon);
+            if (state != null && state.getReserveAmmo() < weapon.getReserveAmmo() * 0.85) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static long ammoRefillCost(final int round) {
+        if (round <= 20) {
+            return 400L;
+        }
+        if (round <= 40) {
+            return 500L;
+        }
+        return 600L;
+    }
+
+    static long extraHealthNextCost(final int currentTier) {
+        return switch (currentTier) {
+            case 0 -> 500L;
+            case 1 -> 1_000L;
+            case 2 -> 2_000L;
+            case 3 -> 5_000L;
+            case 4 -> 10_000L;
+            default -> 20_000L;
+        };
+    }
+
+    static int findUrgentRefillSlot(final CompanionActions actions, final Player bot, final GamePlayer gp) {
+        final int zapperSlot = findLowAmmoSlotForFamily(actions, bot, gp, WeaponFamily.ZAPPER, false, 0.40);
+        if (zapperSlot >= 0) {
+            return zapperSlot;
+        }
+        final int rainbowSlot = findLowAmmoSlotForFamily(actions, bot, gp, WeaponFamily.RAINBOW_RIFLE, true, 0.20);
+        if (rainbowSlot >= 0) {
+            return rainbowSlot;
+        }
+        return findLowAmmoSlotForFamily(actions, bot, gp, WeaponFamily.GOLD_DIGGER, true, 0.40);
+    }
+
+    static int findLowAmmoSlotForFamily(final CompanionActions actions, final Player bot, final GamePlayer gp,
+                                        final WeaponFamily family, final boolean requireUpgraded,
+                                        final double threshold) {
+        for (int slot = 0; slot < 9; slot++) {
+            final WeaponType weapon = actions.weaponOf(bot.getInventory().getItem(slot));
+            if (weapon == null || !weapon.isFirearm() || weapon.getFamily() != family) {
+                continue;
+            }
+            if (requireUpgraded && weapon.getUpgradeLevel() <= 0) {
+                continue;
+            }
+            final WeaponState state = gp.getWeapon(weapon);
+            if (state != null && totalAmmoRatio(weapon, state) <= threshold) {
+                return slot;
+            }
+        }
+        return -1;
+    }
+
+    /** Secondary upgrade priority at Ferris Ultimate Machine: Rainbow Rifle III -> Gold Digger V. */
+    static int findNextSecondaryUltimateSlot(final CompanionActions actions, final Player bot) {
+        final int rainbowSlot = findUnmaxedFamilySlot(actions, bot, WeaponFamily.RAINBOW_RIFLE);
+        if (rainbowSlot >= 0) {
+            return rainbowSlot;
+        }
+        return findUnmaxedFamilySlot(actions, bot, WeaponFamily.GOLD_DIGGER);
+    }
+
+    static int findUnmaxedFamilySlot(final CompanionActions actions, final Player bot, final WeaponFamily family) {
+        for (int slot = 0; slot < 9; slot++) {
+            final WeaponType type = actions.weaponOf(bot.getInventory().getItem(slot));
+            if (type != null && type.getFamily() == family && !type.isMaxUpgrade()) {
+                return slot;
+            }
+        }
+        return -1;
+    }
+
+    static boolean hasGraduatedLoadout(final CompanionActions actions, final Player bot, final GamePlayer gp) {
+        return ownsFamily(actions, bot, WeaponFamily.ZAPPER)
+                && ownsFamily(actions, bot, WeaponFamily.RAINBOW_RIFLE)
+                && ownsFamily(actions, bot, WeaponFamily.GOLD_DIGGER)
+                && gp != null && gp.getSkill() == SkillType.LIGHTNING_ROD;
+    }
+
+    static boolean ownsAnyChestWeapon(final CompanionActions actions, final Player bot) {
+        return ownsFamily(actions, bot, WeaponFamily.ZAPPER)
+                || ownsFamily(actions, bot, WeaponFamily.RAINBOW_RIFLE)
+                || ownsFamily(actions, bot, WeaponFamily.GOLD_DIGGER)
+                || ownsFamily(actions, bot, WeaponFamily.DOUBLE_BARREL_SHOTGUN);
+    }
+
+    static boolean ownsFamily(final CompanionActions actions, final Player bot, final WeaponFamily family) {
+        for (int slot = 0; slot < 9; slot++) {
+            final WeaponType type = actions.weaponOf(bot.getInventory().getItem(slot));
+            if (type != null && type.getFamily() == family) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Returns -1 for strictly rejected garbage (Flamethrower / The Puncher). */
+    static int rewardRankFromLabel(final String lower) {
+        if (lower.contains("火焰喷射") || lower.contains("喷火") || lower.contains("flamethrower")
+                || lower.contains("重拳") || lower.contains("puncher")) {
+            return -1;
+        }
+        if (lower.contains("电击枪") || lower.contains("zapper")) {
+            return 100;
+        }
+        if (lower.contains("彩虹") || lower.contains("rainbow")) {
+            return 85;
+        }
+        if (lower.contains("黄金矿") || lower.contains("gold digger")) {
+            return 75;
+        }
+        if (lower.contains("电击棒") || lower.contains("闪电棒") || lower.contains("lightning")) {
+            return 72;
+        }
+        if (lower.contains("治疗") || lower.contains("heal")) {
+            return 60;
+        }
+        if (lower.contains("双管") || lower.contains("double barrel")) {
+            return 50;
+        }
+        if (lower.contains("霰弹") || lower.contains("shotgun")) {
+            return 40;
+        }
+        if (lower.contains("步枪") || lower.contains("rifle")) {
+            return 30;
+        }
+        return -1;
+    }
+
+    static WeaponFamily rewardFamilyFromLabel(final String lower) {
+        if (lower.contains("电击枪") || lower.contains("zapper")) {
+            return WeaponFamily.ZAPPER;
+        }
+        if (lower.contains("彩虹") || lower.contains("rainbow")) {
+            return WeaponFamily.RAINBOW_RIFLE;
+        }
+        if (lower.contains("黄金矿") || lower.contains("gold digger")) {
+            return WeaponFamily.GOLD_DIGGER;
+        }
+        if (lower.contains("双管") || lower.contains("double barrel")) {
+            return WeaponFamily.DOUBLE_BARREL_SHOTGUN;
+        }
+        if (lower.contains("霰弹") || lower.contains("shotgun")) {
+            return WeaponFamily.SHOTGUN;
+        }
+        if (lower.contains("步枪") || lower.contains("rifle")) {
+            return WeaponFamily.RIFLE;
+        }
+        return null;
+    }
+
+    /** Selects the lowest-priority firearm slot before rolling/claiming Lucky Chest. */
+    static void selectWorstReplaceableSlot(final CompanionActions actions, final Player bot) {
+        int worstSlot = -1;
+        int worstRank = Integer.MAX_VALUE;
+        for (int slot = 1; slot <= 3; slot++) {
+            final WeaponType type = actions.weaponOf(bot.getInventory().getItem(slot));
+            if (type == null || !type.isFirearm()) {
+                selectHotbarSync(actions, bot, slot);
+                return;
+            }
+            final int rank = weaponPriorityRank(type);
+            if (rank < worstRank) {
+                worstRank = rank;
+                worstSlot = slot;
+            }
+        }
+        if (worstSlot >= 0) {
+            selectHotbarSync(actions, bot, worstSlot);
+        }
+    }
+
+    /** AiPlan weapon priority: Zapper > Rainbow Rifle > Gold Digger > DBS > Shotgun > Rifle > Pistol. */
+    static int weaponPriorityRank(final WeaponType type) {
+        return switch (type.getFamily()) {
+            case ZAPPER -> 100 + type.getUpgradeLevel();
+            case RAINBOW_RIFLE -> 80 + type.getUpgradeLevel();
+            case GOLD_DIGGER -> 70 + type.getUpgradeLevel();
+            case DOUBLE_BARREL_SHOTGUN -> 50 + type.getUpgradeLevel();
+            case SHOTGUN -> 40 + type.getUpgradeLevel();
+            case RIFLE -> 30 + type.getUpgradeLevel();
+            case PISTOL -> 20 + type.getUpgradeLevel();
+            case FLAMETHROWER, PUNCHER -> 1;
+            default -> 35 + type.getUpgradeLevel();
+        };
+    }
+
+    /** Cooldown-aware GunSwap selecting the highest-priority ready firearm that won't clip a protected Blob. */
+    static WeaponType bestWeapon(final CompanionActions actions, final CompanionHandle handle,
+                                 final Player bot, final GamePlayer gp, final GameView view,
+                                 final LivingEntity target, final Location aimPoint,
+                                 final long now, final boolean instaKill,
+                                 final boolean avoidZapperSplash) {
+        if (!handle.has(CompanionAbility.WEAPON_SWITCH)) {
+            final WeaponType held = actions.weaponOf(bot.getInventory().getItem(
+                    bot.getInventory().getHeldItemSlot()));
+            if (held != null && held.isFirearm()) {
+                ServerPlayerInput.syncHeldItem(bot, bot.getInventory().getHeldItemSlot());
+                return held;
+            }
+            for (int slot = 0; slot < 9; slot++) {
+                final WeaponType pistol = actions.weaponOf(bot.getInventory().getItem(slot));
+                if (pistol == WeaponType.PISTOL) {
+                    selectHotbarSync(actions, bot, slot);
+                    return pistol;
+                }
+            }
+            return null;
+        }
+        WeaponType bestReady = null;
+        int bestReadySlot = -1;
+        int bestReadyRank = Integer.MIN_VALUE;
+
+        WeaponType bestFallback = null;
+        int bestFallbackSlot = -1;
+        int bestFallbackRank = Integer.MIN_VALUE;
+
+        for (int slot = 0; slot < 9; slot++) {
+            final ItemStack item = bot.getInventory().getItem(slot);
+            final WeaponType type = actions.weaponOf(item);
+            if (type == null || !type.isFirearm()) {
+                continue;
+            }
+            if (avoidZapperSplash && type.getFamily() == WeaponFamily.ZAPPER) {
+                continue;
+            }
+            if (CompanionThreatRules.isShotBlockedByProtectedBlob(bot, aimPoint, target, view, instaKill,
+                    type.getSpreadDegrees() + 1.0)) {
+                continue;
+            }
+            final WeaponState state = gp.getWeapon(type);
+            if (state == null) {
+                continue;
+            }
+            final int totalAmmo = state.getAmmoInMagazine() + state.getReserveAmmo();
+            if (totalAmmo <= 0) {
+                continue;
+            }
+            final int rank = weaponPriorityRank(type);
+            final boolean ready = !state.isReloading(now)
+                    && state.getAmmoInMagazine() > 0
+                    && now >= state.getNextFireAtMillis();
+            if (ready && rank > bestReadyRank) {
+                bestReadyRank = rank;
+                bestReady = type;
+                bestReadySlot = slot;
+            }
+            if (rank > bestFallbackRank) {
+                bestFallbackRank = rank;
+                bestFallback = type;
+                bestFallbackSlot = slot;
+            }
+        }
+        if (bestReady != null && bestReadySlot >= 0) {
+            selectHotbarSync(actions, bot, bestReadySlot);
+            return bestReady;
+        }
+        if (bestFallback != null && bestFallbackSlot >= 0) {
+            selectHotbarSync(actions, bot, bestFallbackSlot);
+            return bestFallback;
+        }
+        return null;
+    }
+
+    static int findWeaponSlot(final CompanionActions actions, final Player bot, final WeaponType wanted) {
+        for (int slot = 0; slot < 9; slot++) {
+            if (actions.weaponOf(bot.getInventory().getItem(slot)) == wanted) {
+                return slot;
+            }
+        }
+        return -1;
+    }
+
+    static void selectHotbarSync(final CompanionActions actions, final Player bot, final int slot) {
+        actions.selectHotbar(bot, slot);
+        ServerPlayerInput.syncHeldItem(bot, slot);
+    }
+}
