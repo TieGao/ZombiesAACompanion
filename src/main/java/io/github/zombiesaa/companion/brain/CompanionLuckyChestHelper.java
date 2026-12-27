@@ -293,6 +293,12 @@ final class CompanionLuckyChestHelper {
     static int resolveClaimTargetSlot(final CompanionActions actions, final Player bot,
                                       final GamePlayer gp, final GameView view,
                                       final String claimLabel) {
+        return resolveClaimTargetSlot(actions, bot, gp, view, claimLabel, false);
+    }
+
+    static int resolveClaimTargetSlot(final CompanionActions actions, final Player bot,
+                                      final GamePlayer gp, final GameView view,
+                                      final String claimLabel, final boolean supportHealer) {
         final int rewardRank = CompanionWeaponInventory.rewardRankFromLabel(claimLabel);
         if (rewardRank < 0) {
             return -1;
@@ -302,8 +308,21 @@ final class CompanionLuckyChestHelper {
             final boolean isLightning = claimLabel.contains("电击棒")
                     || claimLabel.contains("闪电棒")
                     || claimLabel.contains("lightning");
-            if (!isLightning && gp.getSkill() == SkillType.LIGHTNING_ROD) {
-                return -1;
+            if (supportHealer) {
+                // Support healer prefers HEAL; never overwrite HEAL with Lightning Rod
+                if (isLightning && gp.getSkill() == SkillType.HEAL) {
+                    return -1;
+                }
+                if (!isLightning && gp.getSkill() == SkillType.HEAL) {
+                    return -1;
+                }
+            } else {
+                if (!isLightning && gp.getSkill() == SkillType.LIGHTNING_ROD) {
+                    return -1;
+                }
+                if (isLightning && gp.getSkill() == SkillType.LIGHTNING_ROD) {
+                    return -1;
+                }
             }
             return bot.getInventory().getHeldItemSlot();
         }

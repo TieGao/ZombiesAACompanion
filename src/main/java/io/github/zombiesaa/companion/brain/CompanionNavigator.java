@@ -761,8 +761,14 @@ public final class CompanionNavigator {
         // corner lock, completely independent of where the bot is aiming/rotating!):
         //   - Always push firmly into +X back wall so knockback never kicks the bot off the counter.
         //   - Push into +Z (south safe corner) or -Z (north Giant DPS corner) when braceCornerZ != 0.
-        if (hold.braceWallX() && current.getY() >= 72.75) {
-            vx = Math.max(vx, 0.14);
+        if (current.getY() >= 72.75) {
+            if (hold.braceWallX()) {
+                vx = Math.max(vx, 0.14);
+            } else if (player.isSneaking() && current.getX() + vx < 14.70) {
+                // Shift+D safe west-edge clamp on y=73 stone_brick_stairs (15,72,13):
+                // center at x=14.70 keeps east hitbox edge (15.00) safely on the stair!
+                vx = Math.max(0.0, 14.70 - current.getX());
+            }
             if (hold.braceCornerZ() > 0) {
                 vz = Math.max(vz, 0.12);
             } else if (hold.braceCornerZ() < 0) {

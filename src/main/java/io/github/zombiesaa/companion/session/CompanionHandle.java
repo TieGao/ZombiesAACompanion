@@ -49,6 +49,11 @@ public final class CompanionHandle {
     private long blockUntilMillis;
     private long blockCooldownUntilMillis;
     private boolean sawShoppingSpree;
+    private boolean supportHealer;
+    private boolean economyYielding;
+    private long lastYieldShotAtMillis;
+    private int chestDesire = 80;
+    private String lastScoredChestReveal = "";
     private String stage = "前期发育";
     private String lastAnnouncedStage = "";
     private long lastAnnounceAtMillis;
@@ -337,6 +342,46 @@ public final class CompanionHandle {
 
     public void markSawShoppingSpree() {
         this.sawShoppingSpree = true;
+    }
+
+    public boolean isSupportHealer() {
+        return supportHealer;
+    }
+
+    public void setSupportHealer(final boolean supportHealer) {
+        this.supportHealer = supportHealer;
+    }
+
+    public boolean isEconomyYielding() {
+        return economyYielding;
+    }
+
+    public void setEconomyYielding(final boolean economyYielding) {
+        this.economyYielding = economyYielding;
+    }
+
+    public long lastYieldShotAtMillis() {
+        return lastYieldShotAtMillis;
+    }
+
+    public void setLastYieldShotAtMillis(final long lastYieldShotAtMillis) {
+        this.lastYieldShotAtMillis = lastYieldShotAtMillis;
+    }
+
+    public int chestDesire() {
+        return chestDesire;
+    }
+
+    public void adjustChestDesire(final int delta) {
+        this.chestDesire = Math.max(0, Math.min(100, this.chestDesire + delta));
+    }
+
+    public boolean markChestRevealScored(final String revealKey) {
+        if (revealKey == null || revealKey.equals(lastScoredChestReveal)) {
+            return false;
+        }
+        lastScoredChestReveal = revealKey;
+        return true;
     }
 
     public void rememberPowerUp(final UUID entityId, final Location location,
