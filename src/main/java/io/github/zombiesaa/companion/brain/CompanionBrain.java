@@ -29,6 +29,8 @@ import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
+import org.bukkit.attribute.Attribute;
+import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.entity.AbstractArrow;
 import org.bukkit.entity.ArmorStand;
 import org.bukkit.entity.Creeper;
@@ -54,6 +56,21 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.SkullMeta;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.util.Vector;
+
+import io.github.zombiesaa.companion.brain.CompanionLuckyChestHelper.ChestState;
+import io.github.zombiesaa.companion.brain.CompanionLuckyChestHelper.ChestVisualState;
+import static io.github.zombiesaa.companion.brain.CompanionLuckyChestHelper.DEFAULT_LUCKY_CHEST_ID;
+import static io.github.zombiesaa.companion.brain.CompanionLuckyChestHelper.isChestOwnedBy;
+import static io.github.zombiesaa.companion.brain.CompanionLuckyChestHelper.luckyChestCenter;
+import static io.github.zombiesaa.companion.brain.CompanionLuckyChestHelper.luckyChestStandLocation;
+import static io.github.zombiesaa.companion.brain.CompanionThreatRules.*;
+import static io.github.zombiesaa.companion.brain.CompanionWeaponInventory.ammoRefillCost;
+import static io.github.zombiesaa.companion.brain.CompanionWeaponInventory.extraHealthNextCost;
+import static io.github.zombiesaa.companion.brain.CompanionWeaponInventory.isRefillWorthyWeapon;
+import static io.github.zombiesaa.companion.brain.CompanionWeaponInventory.rewardFamilyFromLabel;
+import static io.github.zombiesaa.companion.brain.CompanionWeaponInventory.rewardRankFromLabel;
+import static io.github.zombiesaa.companion.brain.CompanionWeaponInventory.totalAmmoRatio;
+import static io.github.zombiesaa.companion.brain.CompanionWeaponInventory.weaponPriorityRank;
 
 import java.util.Collection;
 import java.util.Comparator;
@@ -81,12 +98,10 @@ public final class CompanionBrain {
     private static final double SHOP_INTERACT_RANGE = 4.2;
     private static final double HEARING_RADIUS = 5.5;
     private static final long DOOR_ROLLER_COASTER_COST = 1_500L;
-    private static final long CHEST_APPROACH_LEASE_MILLIS = 1_200L;
     private static final long POWERUP_CLAIM_LEASE_MILLIS = 1_200L;
     private static final String DOOR_ROLLER_COASTER = "door_roller_coaster";
     private static final String DOOR_FERRIS_WHEEL = "door_ferris_wheel";
     private static final String DOOR_BUMPER_CARS = "door_bumper_cars";
-    private static final String DEFAULT_LUCKY_CHEST_ID = "real_lucky_chest_coaster";
 
     // Park Entrance late-game booth tactics (ported from client AiPlan Normal R105 clear!)
     private static final int BOOTH_START_ROUND = 40;
@@ -119,46 +134,6 @@ public final class CompanionBrain {
     private static final double LIGHTNING_CHAIN_RADIUS = 10.0;
     private static final int LIGHTNING_MAX_TARGETS = 50;
     private static final double LIGHTNING_MIN_SCORE = 100.0;
-    private static final UUID COFFEE_TNT_PROFILE_ID = UUID.fromString("58325366-6cb6-410c-b8cc-3a09e0e267dc");
-    private static final String COFFEE_TNT_TEXTURE =
-            "eyJ0ZXh0dXJlcyI6eyJTS0lOIjp7InVybCI6Imh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1cmUvZDUzYzFlODdlNTM3ZjFhYjI3NzRkZGFmYjgzNDM5YjMzNmY0YTc3N2I0N2FkODJiY2IzMGQ1ZmNiZGY5YmMifX19";
-    private static final String PLANKTON_HELMET_TEXTURE =
-            "eyJ0ZXh0dXJlcyI6eyJTS0lOIjp7InVybCI6Imh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1cmUvODgzMTYyZWQxNTI2YjJmNjIzNDdlZmI0Mzc0OGRkNGQ4NmRlYzhiYWE2ZWZhOTg2ODc4ZTg3ZDJlMmM2In19fQ==";
-    private static final String BOB_OMB_TEXTURE =
-            "eyJ0ZXh0dXJlcyI6eyJTS0lOIjp7InVybCI6Imh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1cmUvZjU3Y2JmYTg2NTVhYzlhYzBlNzM4NDliYjk3ZDhhZWMwZWYzM2M0ZGRkNDMyOWMwNTg3Mzg1ZTRiNGJhMTBmOCJ9fX0=";
-    private static final NamespacedKey CLOWN_BALL_PDC_KEY = new NamespacedKey("zombiesaa", "aa_clown_ball");
-
-    /** Exact rounds that spawn Giants in Alien Arcadium (synced from AiPlan / aa.yml). */
-    private static final Set<Integer> GIANT_ROUNDS = Set.of(
-            15, 20, 22, 24, 30,
-            36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 47,
-            50, 51, 52, 53, 54, 55, 58,
-            65, 70, 75, 80, 85, 90, 95, 100
-    );
-    private static final double[][] DEFAULT_AA_GIANT_SPAWNS = {
-            {0.5, 71.0, -9.5},
-            {8.5, 72.0, 12.5},
-            {0.5, 72.0, 12.5}
-    };
-    private static final double GIANT_SAFE_ANCHOR_X = -4.5;
-    private static final double GIANT_SAFE_ANCHOR_Y = 71.0;
-    private static final double GIANT_SAFE_ANCHOR_Z = 24.5;
-
-    private static final class LuckyChestLock {
-        private UUID ownerUuid;
-        private String ownerName;
-        private final long openedAtMillis;
-        private long expiresAtMillis;
-        private boolean revealed;
-
-        private LuckyChestLock(final UUID ownerUuid, final String ownerName,
-                               final long openedAtMillis, final long expiresAtMillis) {
-            this.ownerUuid = ownerUuid;
-            this.ownerName = ownerName;
-            this.openedAtMillis = openedAtMillis;
-            this.expiresAtMillis = expiresAtMillis;
-        }
-    }
 
     private static final class BotReservation {
         private UUID botId;
@@ -174,8 +149,7 @@ public final class CompanionBrain {
 
     private final CompanionActions actions;
     private final CompanionNavigator navigator;
-    private final Map<String, LuckyChestLock> luckyChestLocks = new HashMap<>();
-    private final Map<String, BotReservation> chestApproachReservations = new HashMap<>();
+    private final CompanionLuckyChestHelper luckyChest = new CompanionLuckyChestHelper();
     private final Map<UUID, BotReservation> powerUpReservations = new HashMap<>();
     private final Map<UUID, UUID> activeReviversByTarget = new HashMap<>();
     private UUID trackedSessionId;
@@ -302,13 +276,6 @@ public final class CompanionBrain {
         return false;
     }
 
-    private static boolean isGiantKind(final ZombieKind kind) {
-        return kind == ZombieKind.GIANT
-                || kind == ZombieKind.GIANT_IRON
-                || kind == ZombieKind.GIANT_DIAMOND
-                || kind == ZombieKind.RAINBOW_GIANT;
-    }
-
     private boolean shouldAvoidGiantSpawns(final GameView view, final int round) {
         if (view == null || isBoothDefenseRound(round)) {
             return false;
@@ -347,8 +314,7 @@ public final class CompanionBrain {
 
     /** Clears all per-session multi-AI coordination state (chest locks, reservations, funneling). */
     public void resetSessionState() {
-        luckyChestLocks.clear();
-        chestApproachReservations.clear();
+        luckyChest.reset();
         powerUpReservations.clear();
         activeReviversByTarget.clear();
         trackedSessionId = null;
@@ -381,7 +347,7 @@ public final class CompanionBrain {
             resetSessionState();
             trackedSessionId = view.sessionId();
         }
-        chestApproachReservations.entrySet().removeIf(e -> now > e.getValue().untilMillis);
+        luckyChest.pruneExpired(now);
         powerUpReservations.entrySet().removeIf(e -> now > e.getValue().untilMillis);
         activeReviversByTarget.clear();
 
@@ -1325,45 +1291,8 @@ public final class CompanionBrain {
      * spending gold on ammo refills. Never waste gold refilling un-upgraded base
      * Rainbow Rifle / Gold Digger, Shotguns, Pistol, or Rifle!
      */
-    private boolean isRefillWorthyWeapon(final WeaponType weapon) {
-        if (weapon == null || !weapon.isFirearm()) {
-            return false;
-        }
-        return switch (weapon.getFamily()) {
-            case ZAPPER -> true;
-            case RAINBOW_RIFLE, GOLD_DIGGER -> weapon.getUpgradeLevel() > 0;
-            default -> false;
-        };
-    }
-
-    private double totalAmmoRatio(final WeaponType weapon, final WeaponState state) {
-        final int maxTotal = Math.max(1, weapon.getMagazineSize() + weapon.getReserveAmmo());
-        final int curTotal = Math.max(0, state.getAmmoInMagazine() + state.getReserveAmmo());
-        return Math.min(1.0, (double) curTotal / maxTotal);
-    }
-
     private boolean needsAnyLateRefill(final Player bot, final GamePlayer gp) {
-        for (int slot = 0; slot < 9; slot++) {
-            final WeaponType weapon = actions.weaponOf(bot.getInventory().getItem(slot));
-            if (!isRefillWorthyWeapon(weapon)) {
-                continue;
-            }
-            final WeaponState state = gp.getWeapon(weapon);
-            if (state != null && state.getReserveAmmo() < weapon.getReserveAmmo() * 0.85) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private long ammoRefillCost(final int round) {
-        if (round <= 20) {
-            return 400L;
-        }
-        if (round <= 40) {
-            return 500L;
-        }
-        return 600L;
+        return CompanionWeaponInventory.needsAnyLateRefill(actions, bot, gp);
     }
 
     private void refillAllFirearmsAtStation(final CompanionHandle handle, final Player bot,
@@ -1416,30 +1345,35 @@ public final class CompanionBrain {
         final boolean bombWave1 = isDaBombRound(round) && isDaBombWave1Phase(view, bot, round, now);
         final Location target;
         final boolean braceWallX;
+        final int braceCornerZ;
         final boolean jumpIfLow;
         final float yaw;
         final float pitch;
         if (bombWave1) {
             target = new Location(bot.getWorld(), BOOTH_TRAPDOOR_X, BOOTH_TRAPDOOR_Y, BOOTH_TRAPDOOR_Z);
             braceWallX = false;
+            braceCornerZ = 0;
             jumpIfLow = bot.getLocation().getY() < 72.05;
             yaw = BOMB_TRAPDOOR_YAW;
             pitch = BOMB_TRAPDOOR_PITCH;
         } else if (isDaBombRound(round)) {
             target = boothSlotTarget(bot.getWorld(), handle.slot(), round, false);
             braceWallX = true;
+            braceCornerZ = 0;
             jumpIfLow = bot.getLocation().getY() < 72.75;
             yaw = BOMB_TRAPDOOR_YAW;
             pitch = BOMB_TRAPDOOR_PITCH;
         } else {
             target = boothSlotTarget(bot.getWorld(), handle.slot(), round, giantDps);
             braceWallX = true;
+            // World-space corner lock: Giant DPS wedges into -Z north corner; Safe Corner wedges into +Z south corner
+            braceCornerZ = giantDps ? -1 : 1;
             jumpIfLow = false;
             yaw = giantDps ? GIANT_DPS_YAW : BOOTH_YAW;
             pitch = giantDps ? GIANT_DPS_PITCH : BOOTH_PITCH;
         }
         navigator.holdExactSpot(bot, target, movementSpeed(handle.tier()) * 0.85,
-                jumpIfLow, braceWallX, yaw, pitch, 350L);
+                jumpIfLow, braceWallX, braceCornerZ, yaw, pitch, 350L);
     }
 
     private void tickGrandmasterBoothDefense(final CompanionHandle handle, final Player bot,
@@ -2003,34 +1937,7 @@ public final class CompanionBrain {
      * Un-upgraded base Rainbow Rifle / Gold Digger, Shotguns, Pistol, and Rifle are NEVER actively refilled!
      */
     private int findUrgentRefillSlot(final Player bot, final GamePlayer gp, final int round) {
-        final int zapperSlot = findLowAmmoSlotForFamily(bot, gp, WeaponFamily.ZAPPER, false, 0.40);
-        if (zapperSlot >= 0) {
-            return zapperSlot;
-        }
-        final int rainbowSlot = findLowAmmoSlotForFamily(bot, gp, WeaponFamily.RAINBOW_RIFLE, true, 0.20);
-        if (rainbowSlot >= 0) {
-            return rainbowSlot;
-        }
-        return findLowAmmoSlotForFamily(bot, gp, WeaponFamily.GOLD_DIGGER, true, 0.40);
-    }
-
-    private int findLowAmmoSlotForFamily(final Player bot, final GamePlayer gp,
-                                         final WeaponFamily family, final boolean requireUpgraded,
-                                         final double threshold) {
-        for (int slot = 0; slot < 9; slot++) {
-            final WeaponType weapon = actions.weaponOf(bot.getInventory().getItem(slot));
-            if (weapon == null || !weapon.isFirearm() || weapon.getFamily() != family) {
-                continue;
-            }
-            if (requireUpgraded && weapon.getUpgradeLevel() <= 0) {
-                continue;
-            }
-            final WeaponState state = gp.getWeapon(weapon);
-            if (state != null && totalAmmoRatio(weapon, state) <= threshold) {
-                return slot;
-            }
-        }
-        return -1;
+        return CompanionWeaponInventory.findUrgentRefillSlot(actions, bot, gp);
     }
 
     private boolean isOwnLuckyChestBusy(final Player bot, final GameView view, final long now) {
@@ -2242,228 +2149,6 @@ public final class CompanionBrain {
         }
     }
 
-    /** Matches SmartHandler.mainThreatWeight, extended with World Ender / Fire Lord / Da Bomb. */
-    private double lightningThreatWeight(final Location botLoc, final LivingEntity mob) {
-        if (mob == null) {
-            return 0.0;
-        }
-        final double dist = mob.getLocation().distance(botLoc);
-        if (isWorldEnder(mob)) {
-            return 150.0;
-        }
-        if (isOldOne(mob)) {
-            if (isPaperOldOne(mob)) {
-                return 0.0;
-            }
-            return 150.0 + (dist <= 12.0 ? 20.0 : 0.0);
-        }
-        if (isGiant(mob)) {
-            return 115.0 + (dist <= 7.0 ? 20.0 : 0.0);
-        }
-        if (isMiniSpaceBlaster(mob)) {
-            return 55.0 + (dist <= 8.0 ? 45.0 : 0.0);
-        }
-        if (isFireLord(mob)) {
-            return 55.0 + (dist <= 8.0 ? 25.0 : 0.0);
-        }
-        if (isDaBomb(mob)) {
-            return 50.0 + (dist <= 8.0 ? 30.0 : 0.0);
-        }
-        return 0.0;
-    }
-
-    // ------------------------------------------------------------ Server-Side Threat Classification (ThreatUtils / AutoDodge parity)
-
-    private CompanionNavigator.ThreatClassifier threatClassifier(final GameView view, final boolean instaKill) {
-        return new CompanionNavigator.ThreatClassifier() {
-            @Override
-            public double weight(final LivingEntity entity, final double edgeDist) {
-                return mobDodgeWeight(entity, view, instaKill);
-            }
-
-            @Override
-            public boolean isHighThreat(final LivingEntity entity) {
-                return isHighThreatRetreatMob(entity);
-            }
-
-            @Override
-            public boolean isProtectedBlob(final LivingEntity entity) {
-                return CompanionBrain.this.isProtectedBlob(entity, view, instaKill);
-            }
-        };
-    }
-
-    private double mobDodgeWeight(final LivingEntity mob, final GameView view, final boolean instaKill) {
-        if (mob == null) {
-            return 0.0;
-        }
-        if (isDangerousOldOne(mob)) {
-            return 14.0;
-        }
-        if (isIgnitedChargedCreeper(mob)) {
-            return 14.0;
-        }
-        if (isGiant(mob)) {
-            return 16.0;
-        }
-        if (isWorldEnder(mob)) {
-            return 15.0;
-        }
-        if (isMiniSpaceBlaster(mob) || isFireLord(mob)) {
-            return 12.0;
-        }
-        if (isProtectedBlob(mob, view, instaKill)) {
-            return 9.0;
-        }
-        if (isMoltenZombie(mob)) {
-            return 6.0;
-        }
-        if (mob.getType() == EntityType.IRON_GOLEM) {
-            return 1.5;
-        }
-        return 3.0;
-    }
-
-    private static boolean isHighThreatRetreatMob(final Entity e) {
-        if (!(e instanceof LivingEntity living)) {
-            return false;
-        }
-        return isGiant(living)
-                || isWorldEnder(living)
-                || isDangerousOldOne(living)
-                || isIgnitedChargedCreeper(living)
-                || isMiniSpaceBlaster(living)
-                || isFireLord(living);
-    }
-
-    private static boolean isCoffeeTntBomb(final Item item) {
-        if (item == null) {
-            return false;
-        }
-        if (item.getPersistentDataContainer().has(CLOWN_BALL_PDC_KEY, PersistentDataType.STRING)) {
-            return true;
-        }
-        final ItemStack stack = item.getItemStack();
-        if (stack == null || stack.isEmpty()) {
-            return false;
-        }
-        if (stack.getType() == Material.TNT) {
-            return true;
-        }
-        if (stack.getType() != Material.PLAYER_HEAD) {
-            return false;
-        }
-        if (stack.getItemMeta() instanceof SkullMeta skull) {
-            if (skull.getPersistentDataContainer().has(CLOWN_BALL_PDC_KEY, PersistentDataType.STRING)) {
-                return true;
-            }
-            final PlayerProfile profile = skull.getPlayerProfile();
-            if (profile != null && COFFEE_TNT_PROFILE_ID.equals(profile.getId())) {
-                return true;
-            }
-        }
-        return hasHeadTexture(stack, COFFEE_TNT_TEXTURE);
-    }
-
-    private static boolean hasHeadTexture(final ItemStack stack, final String textureBase64) {
-        if (stack == null || stack.getType() != Material.PLAYER_HEAD || textureBase64 == null) {
-            return false;
-        }
-        if (!(stack.getItemMeta() instanceof SkullMeta skull)) {
-            return false;
-        }
-        final PlayerProfile profile = skull.getPlayerProfile();
-        if (profile == null) {
-            return false;
-        }
-        for (final ProfileProperty prop : profile.getProperties()) {
-            if ("textures".equals(prop.getName()) && textureBase64.equals(prop.getValue())) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean isGiant(final Entity e) {
-        return e != null && e.getType() == EntityType.GIANT;
-    }
-
-    private static boolean isWorldEnder(final Entity e) {
-        return e != null && e.getType() == EntityType.WITHER_SKELETON;
-    }
-
-    private static boolean isIgnitedChargedCreeper(final Entity e) {
-        return e instanceof Creeper creeper && (creeper.isIgnited() || creeper.getFuseTicks() > 0);
-    }
-
-    private static boolean isBabyZombie(final LivingEntity mob) {
-        return mob instanceof Zombie z && !z.isAdult();
-    }
-
-    private static boolean isOldOne(final LivingEntity mob) {
-        if (!isBabyZombie(mob)) {
-            return false;
-        }
-        final org.bukkit.inventory.EntityEquipment eq = mob.getEquipment();
-        if (eq == null) {
-            return false;
-        }
-        if (hasHeadTexture(eq.getHelmet(), PLANKTON_HELMET_TEXTURE)) {
-            return true;
-        }
-        final ItemStack main = eq.getItemInMainHand();
-        return main != null && (main.getType() == Material.DIAMOND_SWORD
-                || main.getType() == Material.DIAMOND_AXE);
-    }
-
-    private static boolean isDangerousOldOne(final LivingEntity mob) {
-        return isOldOne(mob) && !isPaperOldOne(mob);
-    }
-
-    private static boolean isPaperOldOne(final LivingEntity mob) {
-        if (!isOldOne(mob)) {
-            return false;
-        }
-        final org.bukkit.inventory.EntityEquipment eq = mob.getEquipment();
-        final ItemStack main = eq != null ? eq.getItemInMainHand() : null;
-        return main != null && main.getType() == Material.PAPER;
-    }
-
-    private static boolean isMiniSpaceBlaster(final LivingEntity mob) {
-        if (!isBabyZombie(mob) || isOldOne(mob)) {
-            return false;
-        }
-        final org.bukkit.inventory.EntityEquipment eq = mob.getEquipment();
-        final ItemStack main = eq != null ? eq.getItemInMainHand() : null;
-        return main != null && main.getType() == Material.IRON_HORSE_ARMOR;
-    }
-
-    private static boolean isFireLord(final LivingEntity mob) {
-        if (mob == null || mob.getType() != EntityType.ZOMBIE) {
-            return false;
-        }
-        final org.bukkit.inventory.EntityEquipment eq = mob.getEquipment();
-        final ItemStack main = eq != null ? eq.getItemInMainHand() : null;
-        return main != null && main.getType() == Material.BLAZE_ROD;
-    }
-
-    private static boolean isMoltenZombie(final LivingEntity mob) {
-        if (!(mob instanceof Zombie z) || !z.isAdult()) {
-            return false;
-        }
-        final org.bukkit.inventory.EntityEquipment eq = mob.getEquipment();
-        final ItemStack main = eq != null ? eq.getItemInMainHand() : null;
-        return main != null && main.getType() == Material.GOLDEN_SWORD;
-    }
-
-    private static boolean isDaBomb(final LivingEntity mob) {
-        if (!isBabyZombie(mob)) {
-            return false;
-        }
-        final org.bukkit.inventory.EntityEquipment eq = mob.getEquipment();
-        return eq != null && hasHeadTexture(eq.getHelmet(), BOB_OMB_TEXTURE);
-    }
-
     // ------------------------------------------------------------ Humanized Perception
 
     /**
@@ -2516,215 +2201,6 @@ public final class CompanionBrain {
             }
         }
         return best;
-    }
-
-    /**
-     * Paper 26.2+ compatible cube size helper: {@link MagmaCube} no longer extends
-     * {@link Slime} in Paper 26.2+, so check both interfaces explicitly!
-     * Returns raw API size ({@code nbtSize + 1}, minimum 1), or {@code -1} if not a cube.
-     */
-    private int cubeApiSize(final Entity mob) {
-        if (mob instanceof Slime slime) {
-            return slime.getSize();
-        }
-        if (mob instanceof MagmaCube magma) {
-            return magma.getSize();
-        }
-        return -1;
-    }
-
-    /**
-     * Pure world-state check: whether {@code mob} is an ordinary economy Slime/Magma Blob
-     * (excluding Mega Blob / Mega Magma bosses, R25/R35/R56/R57 Mega split-chain rounds,
-     * and fixed Size-2/60HP Molten Magma Cubes).
-     */
-    private boolean isEconomyBlob(final LivingEntity mob, final GameView view) {
-        final int apiSize = cubeApiSize(mob);
-        if (apiSize < 0) {
-            return false;
-        }
-        final int round = view == null ? 0 : view.round();
-        // R25 Mega Blob, R35 Mega Magma, R56/R57 Mega rounds: split children do NOT grow!
-        if (round == 25 || round == 35 || round == 56 || round == 57) {
-            return false;
-        }
-        final double maxHp = mob.getMaxHealth();
-        if (apiSize >= 12 || maxHp >= 260.0) {
-            return false; // Mega Blob / Mega Magma king
-        }
-        if (mob.getType() == EntityType.MAGMA_CUBE || mob instanceof MagmaCube) {
-            // Fixed Magma Cube (Molten Zombie / Fire Lord death summon): NBT Size 2 -> API size 3, 60 HP
-            if ((apiSize == 3 || apiSize == 2) && Math.abs(maxHp - 60.0) <= 3.0) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    /**
-     * Pure world-state check: whether {@code mob} is a still-growing Slime/Magma Blob.
-     * In Paper 26.2+, API size = NBT Size + 1:
-     * <ul>
-     *   <li>Slime Blob caps at NBT Size 8 (API size 9, 150 HP)</li>
-     *   <li>Magma Blob caps at NBT Size 9 (API size 10, 250 HP)</li>
-     * </ul>
-     */
-    private boolean isGrowingFarmedBlob(final LivingEntity mob, final GameView view) {
-        if (!isEconomyBlob(mob, view)) {
-            return false;
-        }
-        final int apiSize = cubeApiSize(mob);
-        if (mob.getType() == EntityType.MAGMA_CUBE || mob instanceof MagmaCube) {
-            return apiSize < 10;
-        }
-        return apiSize < 9;
-    }
-
-    /**
-     * Whether {@code mob} should be protected from gunfire / AoE:
-     * <ul>
-     *   <li>Always protect still-growing Slime/Magma Blobs so they reach full hit-gold size.</li>
-     *   <li>During Insta-Kill, ALSO protect full-grown economy Blobs (killing a 150-250 HP Blob
-     *       for 50G instead of farming 500-1000G+ in hit-gold is a massive economic loss!).</li>
-     * </ul>
-     */
-    private boolean isProtectedBlob(final LivingEntity mob, final GameView view, final boolean instaKill) {
-        if (instaKill) {
-            return isEconomyBlob(mob, view);
-        }
-        return isGrowingFarmedBlob(mob, view);
-    }
-
-    private boolean shouldHoldFireForBlob(final LivingEntity mob, final Player bot,
-                                          final GameView view, final boolean instaKill) {
-        if (!isProtectedBlob(mob, view, instaKill)) {
-            return false;
-        }
-        // Only break Blob protection in true near-death emergencies when this exact Blob is on our face
-        final double hpRatio = bot.getHealth() / Math.max(1.0, bot.getMaxHealth());
-        if (hpRatio <= 0.35 && edgeDistance(bot, mob) <= 2.2) {
-            return false;
-        }
-        return true;
-    }
-
-    /**
-     * Checks whether firing from {@code bot} toward {@code aimPoint} with weapon spread
-     * {@code spreadDeg} would pass through or clip any protected Blob along the line of fire!
-     * Prevents Rainbow Rifle / Shotgun / hitscan shots aimed at zombies behind a small Blob
-     * from accidentally killing the Blob.
-     */
-    private boolean isShotBlockedByProtectedBlob(final Player bot, final Location aimPoint,
-                                                 final LivingEntity target, final GameView view,
-                                                 final boolean instaKill, final double spreadDeg) {
-        if (bot == null || aimPoint == null || view == null || bot.getWorld() == null) {
-            return false;
-        }
-        final Location eye = bot.getEyeLocation();
-        final Vector ray = aimPoint.toVector().subtract(eye.toVector());
-        final double rayLen = ray.length();
-        if (rayLen < 0.2) {
-            return false;
-        }
-        final Vector dir = ray.clone().multiply(1.0 / rayLen);
-        final double spreadTan = Math.tan(Math.toRadians(Math.max(0.0, spreadDeg)));
-
-        for (final LivingEntity mob : view.liveZombies()) {
-            if (mob == null || !mob.isValid() || mob.isDead()
-                    || mob.equals(target)
-                    || !mob.getWorld().equals(bot.getWorld())
-                    || !shouldHoldFireForBlob(mob, bot, view, instaKill)) {
-                continue;
-            }
-            final double hw = mob.getWidth() * 0.5;
-            final double hh = mob.getHeight() * 0.5;
-            final Vector blobCenter = mob.getLocation().toVector().add(new Vector(0.0, hh, 0.0));
-            final Vector toBlob = blobCenter.clone().subtract(eye.toVector());
-            final double proj = toBlob.dot(dir);
-            // Ignore blobs strictly behind the shooter or far behind the target
-            if (proj < -hw || proj > rayLen + hw + 1.5) {
-                continue;
-            }
-            final double clampedT = Math.max(0.0, Math.min(rayLen + hw, proj));
-            final Vector closest = eye.toVector().add(dir.clone().multiply(clampedT));
-            final double horizDist = Math.hypot(closest.getX() - blobCenter.getX(),
-                    closest.getZ() - blobCenter.getZ());
-            final double vertDist = Math.abs(closest.getY() - blobCenter.getY());
-            final double spreadMargin = spreadTan * Math.max(0.0, clampedT);
-            if (horizDist <= hw + 0.55 + spreadMargin && vertDist <= hh + 0.45 + spreadMargin) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private double edgeDistance(final Player bot, final LivingEntity mob) {
-        return Math.max(0.0, bot.getLocation().distance(mob.getLocation()) - mob.getWidth() * 0.5);
-    }
-
-    private List<LivingEntity> nearbyThreatsByEdge(final Player bot, final GameView view,
-                                                   final double maxEdgeDist) {
-        final List<LivingEntity> result = new java.util.ArrayList<>();
-        for (final LivingEntity mob : view.liveZombies()) {
-            if (mob != null && mob.isValid() && !mob.isDead()
-                    && mob.getWorld().equals(bot.getWorld())
-                    && edgeDistance(bot, mob) <= maxEdgeDist) {
-                result.add(mob);
-            }
-        }
-        return result;
-    }
-
-    private boolean hasAnyThreatWithinEdge(final Player bot, final GameView view,
-                                           final double maxEdgeDist) {
-        for (final LivingEntity mob : view.liveZombies()) {
-            if (mob != null && mob.isValid() && !mob.isDead()
-                    && mob.getWorld().equals(bot.getWorld())
-                    && edgeDistance(bot, mob) <= maxEdgeDist) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private LivingEntity nearestProtectedBlobByEdge(final Player bot, final GameView view,
-                                                    final boolean instaKill, final double maxEdgeDist) {
-        LivingEntity best = null;
-        double bestEdge = maxEdgeDist;
-        for (final LivingEntity mob : view.liveZombies()) {
-            if (mob == null || !mob.isValid() || mob.isDead()
-                    || !mob.getWorld().equals(bot.getWorld())
-                    || !isProtectedBlob(mob, view, instaKill)) {
-                continue;
-            }
-            final double edge = edgeDistance(bot, mob);
-            if (edge <= bestEdge) {
-                bestEdge = edge;
-                best = mob;
-            }
-        }
-        return best;
-    }
-
-    /** Returns true if a growing Blob is physically camping on top of {@code dest} (e.g. blocking a shop). */
-    private boolean isDestinationBlockedByBlob(final Location dest, final GameView view) {
-        if (dest == null || dest.getWorld() == null || view == null) {
-            return false;
-        }
-        final boolean instaKill = view.session() != null
-                && view.session().isPowerUpActive(PowerUpType.INSTA_KILL, System.currentTimeMillis());
-        for (final LivingEntity mob : view.liveZombies()) {
-            if (mob == null || !mob.isValid() || mob.isDead()
-                    || !mob.getWorld().equals(dest.getWorld())
-                    || !isProtectedBlob(mob, view, instaKill)) {
-                continue;
-            }
-            final double blockRadius = mob.getWidth() * 0.5 + 2.4;
-            if (mob.getLocation().distanceSquared(dest) <= blockRadius * blockRadius) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private boolean isWithinPerception(final Player bot, final Vector lookDir,
@@ -2980,34 +2456,12 @@ public final class CompanionBrain {
         return true;
     }
 
-    private long extraHealthNextCost(final int currentTier) {
-        return switch (currentTier) {
-            case 0 -> 500L;
-            case 1 -> 1_000L;
-            case 2 -> 2_000L;
-            case 3 -> 5_000L;
-            case 4 -> 10_000L;
-            default -> 20_000L;
-        };
-    }
-
-    /** Secondary upgrade priority at Ferris Ultimate Machine: Rainbow Rifle III -> Gold Digger V. */
     private int findNextSecondaryUltimateSlot(final Player bot) {
-        final int rainbowSlot = findUnmaxedFamilySlot(bot, WeaponFamily.RAINBOW_RIFLE);
-        if (rainbowSlot >= 0) {
-            return rainbowSlot;
-        }
-        return findUnmaxedFamilySlot(bot, WeaponFamily.GOLD_DIGGER);
+        return CompanionWeaponInventory.findNextSecondaryUltimateSlot(actions, bot);
     }
 
     private int findUnmaxedFamilySlot(final Player bot, final WeaponFamily family) {
-        for (int slot = 0; slot < 9; slot++) {
-            final WeaponType type = actions.weaponOf(bot.getInventory().getItem(slot));
-            if (type != null && type.getFamily() == family && !type.isMaxUpgrade()) {
-                return slot;
-            }
-        }
-        return -1;
+        return CompanionWeaponInventory.findUnmaxedFamilySlot(actions, bot, family);
     }
 
     private boolean approachAndUse(final CompanionHandle handle, final Player bot,
@@ -3094,66 +2548,18 @@ public final class CompanionBrain {
     }
 
     private boolean hasGraduatedLoadout(final Player bot, final GamePlayer gp) {
-        return ownsFamily(bot, WeaponFamily.ZAPPER)
-                && ownsFamily(bot, WeaponFamily.RAINBOW_RIFLE)
-                && ownsFamily(bot, WeaponFamily.GOLD_DIGGER)
-                && gp != null && gp.getSkill() == SkillType.LIGHTNING_ROD;
+        return CompanionWeaponInventory.hasGraduatedLoadout(actions, bot, gp);
     }
 
     private boolean ownsAnyChestWeapon(final Player bot) {
-        return ownsFamily(bot, WeaponFamily.ZAPPER)
-                || ownsFamily(bot, WeaponFamily.RAINBOW_RIFLE)
-                || ownsFamily(bot, WeaponFamily.GOLD_DIGGER)
-                || ownsFamily(bot, WeaponFamily.DOUBLE_BARREL_SHOTGUN);
+        return CompanionWeaponInventory.ownsAnyChestWeapon(actions, bot);
     }
 
     private boolean ownsFamily(final Player bot, final WeaponFamily family) {
-        for (int slot = 0; slot < 9; slot++) {
-            final WeaponType type = actions.weaponOf(bot.getInventory().getItem(slot));
-            if (type != null && type.getFamily() == family) {
-                return true;
-            }
-        }
-        return false;
+        return CompanionWeaponInventory.ownsFamily(actions, bot, family);
     }
 
     // ------------------------------------------------------------ Smart Lucky Chest Claim & Ownership
-
-    private enum ChestVisualState {
-        IDLE,
-        ROLLING,
-        READY_TO_CLAIM
-    }
-
-    private record ChestState(ChestVisualState state, String label, UUID ownerUuid, String ownerName) {
-        static final ChestState IDLE = new ChestState(ChestVisualState.IDLE, "", null, null);
-    }
-
-    private Location luckyChestCenter(final org.bukkit.World world, final ComponentDefinition chest) {
-        if (chest != null && chest.allTriggers() != null && !chest.allTriggers().isEmpty()) {
-            double sx = 0.0;
-            double sy = 0.0;
-            double sz = 0.0;
-            for (final io.github.zombiesaa.map.BlockPos p : chest.allTriggers()) {
-                sx += p.centerX();
-                sy += p.y();
-                sz += p.centerZ();
-            }
-            final double n = chest.allTriggers().size();
-            return new Location(world, sx / n, sy / n + 1.5, sz / n);
-        }
-        return new Location(world, -23.5, 72.5, 32.5);
-    }
-
-    private Location luckyChestStandLocation(final org.bukkit.World world, final ComponentDefinition chest) {
-        if (chest != null && DEFAULT_LUCKY_CHEST_ID.equalsIgnoreCase(chest.id())) {
-            return new Location(world, -23.5, 71.0, 31.5);
-        }
-        if (chest != null && chest.trigger() != null) {
-            return new Location(world, chest.trigger().centerX(), chest.trigger().y(), chest.trigger().centerZ() - 1.0);
-        }
-        return new Location(world, -23.5, 71.0, 31.5);
-    }
 
     private void tryOpenLuckyChest(final CompanionHandle handle, final Player bot,
                                    final GamePlayer gp, final ComponentDefinition chest,
@@ -3165,36 +2571,19 @@ public final class CompanionBrain {
         navigator.brake(bot);
         handle.setNextShopAtMillis(now + (shoppingSpree ? 1_500L : 1_100L));
         handle.setLastAction(actionName);
-        releaseChestApproachReservation(chest.id(), bot.getUniqueId());
+        luckyChest.releaseChestApproachReservation(chest.id(), bot.getUniqueId());
         if (gp.getGold() < goldBefore) {
-            // Gold was deducted -> this exact companion is guaranteed to own the active roll & claim window.
-            final long maxDuration = shoppingSpree ? 16_000L : 22_000L;
-            luckyChestLocks.put(chest.id(), new LuckyChestLock(
-                    bot.getUniqueId(), bot.getName(), now, now + maxDuration));
+            luckyChest.recordOpenedLock(chest.id(), bot, now, shoppingSpree);
         }
     }
 
     private boolean tryReserveChestApproach(final String chestId, final Player bot,
                                             final double distSq, final long now) {
-        final BotReservation existing = chestApproachReservations.get(chestId);
-        if (existing != null && now <= existing.untilMillis
-                && !existing.botId.equals(bot.getUniqueId())) {
-            // Allow a strictly much closer companion (at least 4 blocks closer) to take over
-            final Player holder = Bukkit.getPlayer(existing.botId);
-            if (holder != null && holder.isOnline() && distSq + 16.0 >= existing.distanceSq) {
-                return false;
-            }
-        }
-        chestApproachReservations.put(chestId,
-                new BotReservation(bot.getUniqueId(), distSq, now + CHEST_APPROACH_LEASE_MILLIS));
-        return true;
+        return luckyChest.tryReserveChestApproach(chestId, bot, distSq, now);
     }
 
     private void releaseChestApproachReservation(final String chestId, final UUID botId) {
-        final BotReservation existing = chestApproachReservations.get(chestId);
-        if (existing != null && existing.botId.equals(botId)) {
-            chestApproachReservations.remove(chestId);
-        }
+        luckyChest.releaseChestApproachReservation(chestId, botId);
     }
 
     private boolean tryReservePowerUp(final UUID itemId, final Player bot,
@@ -3222,174 +2611,11 @@ public final class CompanionBrain {
         }
     }
 
-    /**
-     * Exact ownership check: prefers UUID equality, falling back to exact
-     * case-insensitive player name equality (NEVER substring {@code contains},
-     * which would confuse {@code AICompanion} with {@code AICompanion2}/{@code AICompanion3}).
-     */
-    private boolean isChestOwnedBy(final ChestState chestState, final Player bot) {
-        if (chestState == null || bot == null) {
-            return false;
-        }
-        if (chestState.ownerUuid() != null) {
-            return chestState.ownerUuid().equals(bot.getUniqueId());
-        }
-        if (chestState.ownerName() != null && !chestState.ownerName().isBlank()) {
-            return chestState.ownerName().equalsIgnoreCase(bot.getName());
-        }
-        return false;
-    }
-
-    /**
-     * Extracts the exact opener player name from ZombiesAA's rolling hologram line:
-     * {@code "<opener> 正在抽奖……"} (ZH) or {@code "<opener> is rolling..."} (EN).
-     */
-    private String parseRollingOpenerName(final String text) {
-        if (text == null || text.isBlank()) {
-            return null;
-        }
-        final String[] lines = text.split("\\R");
-        for (final String rawLine : lines) {
-            final String line = rawLine.trim();
-            if (line.isEmpty()) {
-                continue;
-            }
-            for (final String marker : new String[]{"正在抽奖", "正在抽取", "is rolling"}) {
-                final int idx = line.toLowerCase(Locale.ROOT).indexOf(marker);
-                if (idx > 0) {
-                    final String candidate = line.substring(0, idx).trim();
-                    if (!candidate.isEmpty()) {
-                        return candidate;
-                    }
-                }
-            }
-        }
-        return null;
-    }
-
-    private UUID resolveExactPlayerUuid(final GameView view, final String exactName) {
-        if (exactName == null || exactName.isBlank()) {
-            return null;
-        }
-        if (view != null) {
-            for (final Player p : view.onlinePlayers()) {
-                if (p != null && exactName.equalsIgnoreCase(p.getName())) {
-                    return p.getUniqueId();
-                }
-            }
-        }
-        final Player exact = Bukkit.getPlayerExact(exactName);
-        return exact != null ? exact.getUniqueId() : null;
-    }
-
-    /**
-     * Inspects ArmorStand/TextDisplay holograms above the Lucky Chest across the whole map
-     * (no 22-block blind spot!) and fuses them with {@link #luckyChestLocks} so every AI
-     * knows both the true state (IDLE / ROLLING / READY_TO_CLAIM) and the exact owner.
-     */
     private ChestState inspectLuckyChest(final org.bukkit.World world, final GameView view,
                                          final ComponentDefinition chest, final long now) {
-        if (world == null || chest == null) {
-            return ChestState.IDLE;
-        }
-        final String chestId = chest.id();
-        final Location center = luckyChestCenter(world, chest);
-        boolean rolling = false;
-        String claimLabel = null;
-        String parsedOpenerName = null;
-
-        for (final Entity entity : world.getNearbyEntities(center, 3.8, 4.5, 3.8)) {
-            if (!entity.isValid()) {
-                continue;
-            }
-            net.kyori.adventure.text.Component comp = null;
-            if (entity instanceof ArmorStand stand) {
-                comp = stand.customName();
-            } else if (entity instanceof TextDisplay display) {
-                comp = display.text();
-            }
-            if (comp == null) {
-                continue;
-            }
-            final String text = PlainTextComponentSerializer.plainText().serialize(comp);
-            if (text == null || text.isBlank()) {
-                continue;
-            }
-            final String lower = text.toLowerCase(Locale.ROOT);
-            if (lower.contains("领取") || lower.contains("claim")) {
-                claimLabel = lower;
-                continue;
-            }
-            final String opener = parseRollingOpenerName(text);
-            if (opener != null) {
-                rolling = true;
-                parsedOpenerName = opener;
-            } else if (lower.contains("抽奖") || lower.contains("抽取")
-                    || lower.contains("rolling") || lower.contains("……") || lower.contains("...")) {
-                rolling = true;
-            }
-        }
-
-        LuckyChestLock lock = luckyChestLocks.get(chestId);
-        if (lock != null && now > lock.expiresAtMillis) {
-            luckyChestLocks.remove(chestId);
-            lock = null;
-        }
-
-        if (rolling) {
-            if (parsedOpenerName != null) {
-                final UUID resolvedUuid = resolveExactPlayerUuid(view, parsedOpenerName);
-                if (lock == null
-                        || (resolvedUuid != null && !resolvedUuid.equals(lock.ownerUuid))
-                        || (lock.ownerName != null && !parsedOpenerName.equalsIgnoreCase(lock.ownerName))) {
-                    lock = new LuckyChestLock(resolvedUuid, parsedOpenerName, now, now + 22_000L);
-                    luckyChestLocks.put(chestId, lock);
-                } else {
-                    if (lock.ownerUuid == null && resolvedUuid != null) {
-                        lock.ownerUuid = resolvedUuid;
-                    }
-                    lock.ownerName = parsedOpenerName;
-                }
-            }
-            return new ChestState(ChestVisualState.ROLLING, "",
-                    lock != null ? lock.ownerUuid : null,
-                    lock != null ? lock.ownerName : parsedOpenerName);
-        }
-
-        if (claimLabel != null) {
-            if (lock != null) {
-                lock.revealed = true;
-                // Keep lock alive for the full 10s claim window
-                lock.expiresAtMillis = Math.max(lock.expiresAtMillis, now + 10_500L);
-                return new ChestState(ChestVisualState.READY_TO_CLAIM, claimLabel,
-                        lock.ownerUuid, lock.ownerName);
-            }
-            // Unknown owner (e.g. plugin reloaded mid-claim) -> never let AIs blindly steal it
-            return new ChestState(ChestVisualState.READY_TO_CLAIM, claimLabel, null, null);
-        }
-
-        // Neither ROLLING nor READY_TO_CLAIM hologram present:
-        // - If we already saw the reward revealed (lock.revealed == true), the claim hologram disappearing
-        //   means the reward was successfully claimed or expired -> safely unlock!
-        // - If NOT yet revealed (still rolling), NEVER drop a payment-confirmed lock early on a single
-        //   missed hologram frame (e.g. MapRuntime price-line refresh), otherwise the owner loses claim rights!
-        if (lock != null) {
-            if (lock.revealed) {
-                luckyChestLocks.remove(chestId);
-            } else if (now - lock.openedAtMillis < 10_500L) {
-                return new ChestState(ChestVisualState.ROLLING, "", lock.ownerUuid, lock.ownerName);
-            } else {
-                luckyChestLocks.remove(chestId);
-            }
-        }
-        return ChestState.IDLE;
+        return luckyChest.inspectLuckyChest(world, view, chest, now);
     }
 
-    /**
-     * Claims worthy Lucky Chest rewards (Zapper, Rainbow Rifle, Gold Digger,
-     * Lightning Rod, Heal, DBSG, etc.) ONLY if this exact companion opened the chest,
-     * while strictly rejecting Flamethrower and The Puncher!
-     */
     private boolean tryHandlePendingLuckyChest(final CompanionHandle handle, final Player bot,
                                                final GamePlayer gp, final GameView view,
                                                final long now, final LivingEntity threat,
@@ -3400,72 +2626,14 @@ public final class CompanionBrain {
             return false;
         }
         final ChestState chestState = inspectLuckyChest(bot.getWorld(), view, chest, now);
-        if (chestState.state() != ChestVisualState.READY_TO_CLAIM) {
+        if (chestState.state() != ChestVisualState.READY_TO_CLAIM || !isChestOwnedBy(chestState, bot)) {
             return false;
         }
-        // CRITICAL: Strictly ignore rewards that belong to another AI or human player!
-        if (!isChestOwnedBy(chestState, bot)) {
+        final int targetSlot = CompanionLuckyChestHelper.resolveClaimTargetSlot(
+                actions, bot, gp, view, chestState.label());
+        if (targetSlot < 0) {
             return false;
         }
-        final int rewardRank = rewardRankFromLabel(chestState.label());
-        if (rewardRank < 0) {
-            // Garbage reward (Flamethrower / The Puncher) -> NEVER claim! Let it expire.
-            return false;
-        }
-        final WeaponFamily rewardFamily = rewardFamilyFromLabel(chestState.label());
-        int targetSlot = -1;
-
-        if (rewardFamily == null) {
-            // Skill reward (Lightning Rod > Heal):
-            // - Always claim Lightning Rod (even if already owned -> resets skill cooldown!)
-            // - Claim Heal if we have NO skill OR already hold Heal (same skill -> resets cooldown!),
-            //   but NEVER overwrite Lightning Rod with Heal!
-            final boolean isLightning = chestState.label().contains("电击棒")
-                    || chestState.label().contains("闪电棒")
-                    || chestState.label().contains("lightning");
-            final SkillType currentSkill = gp.getSkill();
-            if (!isLightning && currentSkill == SkillType.LIGHTNING_ROD) {
-                return false; // NEVER overwrite Lightning Rod with Heal
-            }
-            targetSlot = bot.getInventory().getHeldItemSlot();
-        } else {
-            // 1. If duplicate of an already-owned gun family, select that exact slot for free ammo refill
-            for (int slot = 1; slot <= 3; slot++) {
-                final WeaponType existing = actions.weaponOf(bot.getInventory().getItem(slot));
-                if (existing != null && existing.getFamily() == rewardFamily) {
-                    targetSlot = slot;
-                    break;
-                }
-            }
-            // 2. Otherwise find an empty firearm slot (AA always has 3 gun slots: 1, 2, 3!)
-            if (targetSlot < 0) {
-                final boolean isAa = view.mapId() == null || "aa".equalsIgnoreCase(view.mapId());
-                final int maxSlot = (isAa || gp.hasPerk(io.github.zombiesaa.core.content.PerkType.EXTRA_WEAPON)) ? 3 : 2;
-                int worstSlot = -1;
-                int worstRank = Integer.MAX_VALUE;
-                for (int slot = 1; slot <= maxSlot; slot++) {
-                    final WeaponType existing = actions.weaponOf(bot.getInventory().getItem(slot));
-                    if (existing == null || !existing.isFirearm()) {
-                        targetSlot = slot;
-                        break;
-                    }
-                    final int r = weaponPriorityRank(existing);
-                    if (r < worstRank) {
-                        worstRank = r;
-                        worstSlot = slot;
-                    }
-                }
-                if (targetSlot < 0) {
-                    if (rewardRank > worstRank) {
-                        targetSlot = worstSlot;
-                    } else {
-                        // Worse than every gun we already hold -> skip!
-                        return false;
-                    }
-                }
-            }
-        }
-
         final Location stand = luckyChestStandLocation(bot.getWorld(), chest);
         if (bot.getLocation().distance(stand) > 2.8) {
             navigator.moveToward(bot, stand, 0.8, movementSpeed(handle.tier()), 0);
@@ -3480,103 +2648,14 @@ public final class CompanionBrain {
         actions.useComponent(bot, chest.id());
         ServerPlayerInput.syncEquipment(bot);
         navigator.brake(bot);
-        // Do NOT delete luckyChestLocks here before confirming the claim hologram disappeared!
-        // Once LuckyChestClaimService.finishClaim removes the claim display, inspectLuckyChest unlocks cleanly.
         releaseChestApproachReservation(chest.id(), bot.getUniqueId());
         handle.setNextShopAtMillis(now + 1_200L);
         handle.setLastAction("claimed reward");
         return true;
     }
 
-    /** Returns -1 for strictly rejected garbage (Flamethrower / The Puncher). */
-    private int rewardRankFromLabel(final String lower) {
-        if (lower.contains("火焰喷射") || lower.contains("喷火") || lower.contains("flamethrower")
-                || lower.contains("重拳") || lower.contains("puncher")) {
-            return -1; // STRICTLY REJECT
-        }
-        if (lower.contains("电击枪") || lower.contains("zapper")) {
-            return 100;
-        }
-        if (lower.contains("彩虹") || lower.contains("rainbow")) {
-            return 85;
-        }
-        if (lower.contains("黄金矿") || lower.contains("gold digger")) {
-            return 75;
-        }
-        if (lower.contains("电击棒") || lower.contains("闪电棒") || lower.contains("lightning")) {
-            return 72;
-        }
-        if (lower.contains("治疗") || lower.contains("heal")) {
-            return 60;
-        }
-        if (lower.contains("双管") || lower.contains("double barrel")) {
-            return 50;
-        }
-        if (lower.contains("霰弹") || lower.contains("shotgun")) {
-            return 40;
-        }
-        if (lower.contains("步枪") || lower.contains("rifle")) {
-            return 30;
-        }
-        return -1;
-    }
-
-    private WeaponFamily rewardFamilyFromLabel(final String lower) {
-        if (lower.contains("电击枪") || lower.contains("zapper")) {
-            return WeaponFamily.ZAPPER;
-        }
-        if (lower.contains("彩虹") || lower.contains("rainbow")) {
-            return WeaponFamily.RAINBOW_RIFLE;
-        }
-        if (lower.contains("黄金矿") || lower.contains("gold digger")) {
-            return WeaponFamily.GOLD_DIGGER;
-        }
-        if (lower.contains("双管") || lower.contains("double barrel")) {
-            return WeaponFamily.DOUBLE_BARREL_SHOTGUN;
-        }
-        if (lower.contains("霰弹") || lower.contains("shotgun")) {
-            return WeaponFamily.SHOTGUN;
-        }
-        if (lower.contains("步枪") || lower.contains("rifle")) {
-            return WeaponFamily.RIFLE;
-        }
-        return null; // Skill (Lightning Rod / Heal)
-    }
-
-    /** Selects the lowest-priority firearm slot before rolling/claiming Lucky Chest. */
     private void selectWorstReplaceableSlot(final Player bot) {
-        int worstSlot = -1;
-        int worstRank = Integer.MAX_VALUE;
-        for (int slot = 1; slot <= 3; slot++) {
-            final WeaponType type = actions.weaponOf(bot.getInventory().getItem(slot));
-            if (type == null || !type.isFirearm()) {
-                selectHotbarSync(bot, slot);
-                return;
-            }
-            final int rank = weaponPriorityRank(type);
-            if (rank < worstRank) {
-                worstRank = rank;
-                worstSlot = slot;
-            }
-        }
-        if (worstSlot >= 0) {
-            selectHotbarSync(bot, worstSlot);
-        }
-    }
-
-    /** AiPlan weapon priority: Zapper > Rainbow Rifle > Gold Digger > DBS > Shotgun > Rifle > Pistol. */
-    private int weaponPriorityRank(final WeaponType type) {
-        return switch (type.getFamily()) {
-            case ZAPPER -> 100 + type.getUpgradeLevel();
-            case RAINBOW_RIFLE -> 80 + type.getUpgradeLevel();
-            case GOLD_DIGGER -> 70 + type.getUpgradeLevel();
-            case DOUBLE_BARREL_SHOTGUN -> 50 + type.getUpgradeLevel();
-            case SHOTGUN -> 40 + type.getUpgradeLevel();
-            case RIFLE -> 30 + type.getUpgradeLevel();
-            case PISTOL -> 20 + type.getUpgradeLevel();
-            case FLAMETHROWER, PUNCHER -> 1;
-            default -> 35 + type.getUpgradeLevel();
-        };
+        CompanionWeaponInventory.selectWorstReplaceableSlot(actions, bot);
     }
 
     private double movementSpeed(final CompanionTier tier) {
@@ -3890,6 +2969,9 @@ public final class CompanionBrain {
      */
     private void humanGlanceScan(final CompanionHandle handle, final Player bot,
                                  final GameView view, final long now) {
+        if (navigator.isSprintJumping(bot)) {
+            return;
+        }
         final float currentYaw = bot.getLocation().getYaw();
         if (!handle.scanInitialized()) {
             handle.setScanTargetYaw(pickPurposefulYaw(bot, view, currentYaw));
@@ -3987,6 +3069,59 @@ public final class CompanionBrain {
         ServerPlayerInput.syncHeldItem(bot, slot);
     }
 
+    private static float wrapAngleDelta(final float from, final float to) {
+        float delta = to - from;
+        while (delta > 180.0f) {
+            delta -= 360.0f;
+        }
+        while (delta < -180.0f) {
+            delta += 360.0f;
+        }
+        return delta;
+    }
+
+    /**
+     * Smoothly rotates the companion's look angle toward {@code desiredYaw/desiredPitch}
+     * at a bounded human-like angular speed instead of snapping instantaneously.
+     * Returns true when the remaining angular error is within {@code alignToleranceDeg}.
+     */
+    private boolean smoothLookToward(final Player bot, final float desiredYaw, final float desiredPitch,
+                                     final float maxYawStep, final float maxPitchStep,
+                                     final float alignToleranceDeg, final long lockMillis) {
+        final float curYaw = bot.getLocation().getYaw();
+        final float curPitch = bot.getLocation().getPitch();
+        final float yawDelta = wrapAngleDelta(curYaw, desiredYaw);
+        final float pitchDelta = desiredPitch - curPitch;
+        final float stepYaw = Math.max(-maxYawStep, Math.min(maxYawStep, yawDelta));
+        final float stepPitch = Math.max(-maxPitchStep, Math.min(maxPitchStep, pitchDelta));
+        final float nextYaw = curYaw + stepYaw;
+        final float nextPitch = clampPitch(curPitch + stepPitch);
+        navigator.lockAimBriefly(bot, lockMillis);
+        navigator.syncYaw(bot, nextYaw);
+        ServerPlayerInput.syncLook(bot, nextYaw, nextPitch);
+        actions.setLook(bot, nextYaw, nextPitch);
+        return Math.abs(yawDelta - stepYaw) <= alignToleranceDeg
+                && Math.abs(pitchDelta - stepPitch) <= alignToleranceDeg;
+    }
+
+    private static float aimTurnSpeedYaw(final CompanionTier tier) {
+        return switch (tier) {
+            case LOW -> 18.0f;
+            case MID -> 24.0f;
+            case HIGH -> 30.0f;
+            case EXTREME -> 36.0f;
+        };
+    }
+
+    private static float aimTurnSpeedPitch(final CompanionTier tier) {
+        return switch (tier) {
+            case LOW -> 14.0f;
+            case MID -> 18.0f;
+            case HIGH -> 22.0f;
+            case EXTREME -> 28.0f;
+        };
+    }
+
     /** Faces the interacted door/shop/vending machine WITHOUT swinging main hand. */
     private void faceTarget(final Player bot, final Location target) {
         if (bot == null || !bot.isOnline()) {
@@ -3996,11 +3131,7 @@ public final class CompanionBrain {
             final Location dir = target.clone().subtract(bot.getEyeLocation());
             if (dir.lengthSquared() > 0.01) {
                 dir.setDirection(dir.toVector());
-                final float yaw = dir.getYaw();
-                final float pitch = clampPitch(dir.getPitch());
-                navigator.lockAimBriefly(bot, 280L);
-                ServerPlayerInput.syncLook(bot, yaw, pitch);
-                actions.setLook(bot, yaw, pitch);
+                smoothLookToward(bot, dir.getYaw(), clampPitch(dir.getPitch()), 38.0f, 28.0f, 15.0f, 280L);
             }
         }
     }
@@ -4014,7 +3145,7 @@ public final class CompanionBrain {
     }
 
     /**
-     * Equips Knife, faces the threat/projectile directly (required by MC 26.x
+     * Equips Knife, smoothly turns toward the threat/projectile (required by MC 26.x
      * {@code BlocksAttacks} directional shield cone), and raises guard.
      */
     private boolean startDirectionalKnifeBlock(final CompanionHandle handle, final Player bot,
@@ -4028,9 +3159,8 @@ public final class CompanionBrain {
         final Location dir = threatPoint.clone().subtract(bot.getEyeLocation());
         if (dir.lengthSquared() > 0.01) {
             dir.setDirection(dir.toVector());
-            navigator.lockAimBriefly(bot, Math.max(200L, durationMillis));
-            ServerPlayerInput.syncLook(bot, dir.getYaw(), clampPitch(dir.getPitch()));
-            actions.setLook(bot, dir.getYaw(), clampPitch(dir.getPitch()));
+            smoothLookToward(bot, dir.getYaw(), clampPitch(dir.getPitch()),
+                    50.0f, 35.0f, 30.0f, Math.max(200L, durationMillis));
         }
         actions.startUsingItem(bot, EquipmentSlot.HAND);
         if (handle.blockUntilMillis() < now + durationMillis) {
@@ -4179,13 +3309,27 @@ public final class CompanionBrain {
         }
         direction.setDirection(direction.toVector());
         final double error = handle.tier().aimErrorDegrees();
-        final float yaw = direction.getYaw() + (float) (
+        final float desiredYaw = direction.getYaw() + (float) (
                 ThreadLocalRandom.current().nextGaussian() * error);
-        final float pitch = clampPitch(direction.getPitch() + (float) (
+        final float desiredPitch = clampPitch(direction.getPitch() + (float) (
                 ThreadLocalRandom.current().nextGaussian() * error * 0.55));
-        navigator.lockAimBriefly(bot, 220L);
-        ServerPlayerInput.syncLook(bot, yaw, pitch);
-        actions.setLook(bot, yaw, pitch);
+
+        // Never whip head away from travel direction mid-sprint-jump!
+        // Only shoot targets already within a narrow forward cone while sprint-jumping.
+        if (navigator.isSprintJumping(bot)) {
+            final float forwardDiff = Math.abs(wrapAngleDelta(bot.getLocation().getYaw(), desiredYaw));
+            if (forwardDiff > 24.0f) {
+                return;
+            }
+        }
+
+        // Smooth human-like angular tracking; only pull the trigger once crosshair has turned onto target!
+        final boolean aligned = smoothLookToward(bot, desiredYaw, desiredPitch,
+                aimTurnSpeedYaw(handle.tier()), aimTurnSpeedPitch(handle.tier()), 14.0f, 220L);
+        if (!aligned) {
+            handle.setLastAction("track -> " + targetName(target));
+            return;
+        }
 
         if (handle.has(CompanionAbility.AUTO_RELOAD)
                 && now >= handle.nextReloadCheckAtMillis()) {
@@ -4223,86 +3367,12 @@ public final class CompanionBrain {
                                   final LivingEntity target, final Location aimPoint,
                                   final long now, final boolean instaKill,
                                   final boolean avoidZapperSplash) {
-        if (!handle.has(CompanionAbility.WEAPON_SWITCH)) {
-            final WeaponType held = actions.weaponOf(bot.getInventory().getItem(
-                    bot.getInventory().getHeldItemSlot()));
-            if (held != null && held.isFirearm()) {
-                ServerPlayerInput.syncHeldItem(bot, bot.getInventory().getHeldItemSlot());
-                return held;
-            }
-            for (int slot = 0; slot < 9; slot++) {
-                final WeaponType pistol = actions.weaponOf(bot.getInventory().getItem(slot));
-                if (pistol == WeaponType.PISTOL) {
-                    selectHotbarSync(bot, slot);
-                    return pistol;
-                }
-            }
-            return null;
-        }
-        WeaponType bestReady = null;
-        int bestReadySlot = -1;
-        int bestReadyRank = Integer.MIN_VALUE;
-
-        WeaponType bestFallback = null;
-        int bestFallbackSlot = -1;
-        int bestFallbackRank = Integer.MIN_VALUE;
-
-        for (int slot = 0; slot < 9; slot++) {
-            final ItemStack item = bot.getInventory().getItem(slot);
-            final WeaponType type = actions.weaponOf(item);
-            if (type == null || !type.isFirearm()) {
-                continue;
-            }
-            if (avoidZapperSplash && type.getFamily() == WeaponFamily.ZAPPER) {
-                continue; // Do not let 6.0m chain lightning arc onto protected Blobs
-            }
-            // If this weapon's spread cone (e.g. Shotgun 14 deg / Rainbow Rifle 2.5 deg)
-            // would clip a protected Blob, prefer a pinpoint gun like Gold Digger / Pistol!
-            if (isShotBlockedByProtectedBlob(bot, aimPoint, target, view, instaKill,
-                    type.getSpreadDegrees() + 1.0)) {
-                continue;
-            }
-            final WeaponState state = gp.getWeapon(type);
-            if (state == null) {
-                continue;
-            }
-            final int totalAmmo = state.getAmmoInMagazine() + state.getReserveAmmo();
-            if (totalAmmo <= 0) {
-                continue;
-            }
-            final int rank = weaponPriorityRank(type);
-            final boolean ready = !state.isReloading(now)
-                    && state.getAmmoInMagazine() > 0
-                    && now >= state.getNextFireAtMillis();
-            if (ready && rank > bestReadyRank) {
-                bestReadyRank = rank;
-                bestReady = type;
-                bestReadySlot = slot;
-            }
-            if (rank > bestFallbackRank) {
-                bestFallbackRank = rank;
-                bestFallback = type;
-                bestFallbackSlot = slot;
-            }
-        }
-        if (bestReady != null && bestReadySlot >= 0) {
-            selectHotbarSync(bot, bestReadySlot);
-            return bestReady;
-        }
-        if (bestFallback != null && bestFallbackSlot >= 0) {
-            selectHotbarSync(bot, bestFallbackSlot);
-            return bestFallback;
-        }
-        return null;
+        return CompanionWeaponInventory.bestWeapon(actions, handle, bot, gp, view, target, aimPoint,
+                now, instaKill, avoidZapperSplash);
     }
 
     private int findWeaponSlot(final Player bot, final WeaponType wanted) {
-        for (int slot = 0; slot < 9; slot++) {
-            if (actions.weaponOf(bot.getInventory().getItem(slot)) == wanted) {
-                return slot;
-            }
-        }
-        return -1;
+        return CompanionWeaponInventory.findWeaponSlot(actions, bot, wanted);
     }
 
     /** Broadcasts a concise stage-change message to session players (OFF by default; toggle via /zc toggle). */

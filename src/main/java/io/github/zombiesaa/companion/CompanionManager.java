@@ -171,6 +171,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         player.setCollidable(true);
         player.setSneaking(false);
         navigator.prepare(player);
+        navigator.applyClassicSteveSkin(player);
         final Player refOwner = ownerId != null ? Bukkit.getPlayer(ownerId) : null;
         navigator.syncLocale(player, refOwner);
         final CompanionHandle runtime = new CompanionHandle(slot.slot(), name, player, handle,
@@ -532,8 +533,12 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         final int offset = args.length > 0 && args[0].equalsIgnoreCase("companion") ? 1 : 0;
         final String sub = args.length > offset ? args[offset].toLowerCase(Locale.ROOT) : "status";
         final GamePhase phase = api.game().phase();
-        if (phase == GamePhase.RUNNING && !sub.equals("status")
-                && !sub.equals("debug") && !sub.equals("reload")) {
+        final boolean allowedWhileRunning = sub.equals("status")
+                || sub.equals("debug")
+                || sub.equals("toggle")
+                || sub.equals("reload")
+                || sub.equals("shop");
+        if (phase == GamePhase.RUNNING && !allowedWhileRunning) {
             reply(sender, "Companion settings are locked while the game is running.",
                     "对局进行中，陪玩设置已锁定。");
             return true;

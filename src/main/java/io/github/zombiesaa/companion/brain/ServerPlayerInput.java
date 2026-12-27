@@ -1,5 +1,7 @@
 package io.github.zombiesaa.companion.brain;
 
+import com.destroystokyo.paper.profile.PlayerProfile;
+import com.destroystokyo.paper.profile.ProfileProperty;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.util.Vector;
@@ -7,6 +9,10 @@ import org.bukkit.util.Vector;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
 
 /**
  * Drives a server-side fake {@code ServerPlayer} using real Minecraft physics
@@ -18,13 +24,36 @@ final class ServerPlayerInput {
     private static final double GRAVITY = 0.08;
     private static final double VERTICAL_DRAG = 0.98;
     private static final double JUMP_VELOCITY = 0.42;
-    private static final double SPRINT_JUMP_BOOST = 0.20;
+    private static final int VANILLA_JUMP_DELAY_TICKS = 10;
+    private static final double SPRINT_JUMP_BOOST = 0.15;
+    private static final double WALK_SPEED = 0.215;
+    private static final double USING_ITEM_SPEED = WALK_SPEED * 0.2;
+    private static final double GROUND_FRICTION = 0.546;
     private static final double AIR_DRAG = 0.91;
-    private static final double AIR_CONTROL = 0.026;
+    private static final double AIR_CONTROL = 0.022;
     private static final double WATER_GRAVITY = 0.02;
     private static final double WATER_DRAG = 0.80;
     private static final double GROUND_ACCEL = 0.55;
     private static final double AIR_ACCEL = 0.16;
+
+    // Official Mojang-signed classic wide-arm Steve skin (account: Steve)
+    private static final String CLASSIC_STEVE_TEXTURE_VALUE =
+            "ewogICJ0aW1lc3RhbXAiIDogMTc5ODM1ODM4OTAzNSwKICAicHJvZmlsZUlkIiA6ICI4NjY3YmE3MWI4NWE0MDA0YWY1NDQ1N2E5NzM0ZWVkNyIs"
+                    + "CiAgInByb2ZpbGVOYW1lIiA6ICJTdGV2ZSIsCiAgInNpZ25hdHVyZVJlcXVpcmVkIiA6IHRydWUsCiAgInRleHR1cmVzIiA6IHsKICAgICJTS0lO"
+                    + "IiA6IHsKICAgICAgInVybCIgOiAiaHR0cDovL3RleHR1cmVzLm1pbmVjcmFmdC5uZXQvdGV4dHVyZS82MGE1YmQwMTZiM2M5YTFiOTI3MmU0OTI5"
+                    + "ZTMwODI3YTY3YmU0ZWJiMjE5MDE3YWRiYmM0YTRkMjJlYmQ1YjEiCiAgICB9LAogICAgIkNBUEUiIDogewogICAgICAidXJsIiA6ICJodHRwOi8v"
+                    + "dGV4dHVyZXMubWluZWNyYWZ0Lm5ldC90ZXh0dXJlLzk1M2NhYzhiNzc5ZmU0MTM4M2U2NzVlZTJiODYwNzFhNzE2NThmMjE4MGY1NmZiY2U4YWEz"
+                    + "MTVlYTcwZTJlZDYiCiAgICB9CiAgfQp9";
+    private static final String CLASSIC_STEVE_TEXTURE_SIGNATURE =
+            "QizdndRwwRPp73DG+Nxt8e77OcR++f+vQ326Pw6SZzOg9kQQDDN8N5eLrbV+7Gre7FnlOYu2FjtqwhHuczYrUDB8qQpK2vqZnDKzQZ9DoLHPjdNOQ"
+                    + "wxcttsVvK862g3+BxUdGmloqJudGuyTzXOv3IrFSN9LourDpnyDwWMKXy8biPMuhNe+MOQ/rJT9GZuDinIf80yI/UHa3HDHb6ZZXh8iyXvJB7lEY"
+                    + "LXtMT2K8iKkBINfNSg6NJrq3HihZ1wtuxuJrxulcmg+FwmuLtzrs69xgSGwrT+YBQD0Ar6T6h97uc1hpC9zeYuwzIAaPdIixyWN7i7o9swed2OZL"
+                    + "sJ22Uvo6XqTXFFjhprzOiKR8hkBE9NjUDHhzuMAStrrgVUnRoVfYB7riba2hTgOQDcweEgnPCxuJkvGjksmlQA3bWtUUoE5O2YIncw7RMqwjsJMA"
+                    + "8FG4m+ZJXiFpfDS5BYaXYDBySoKyk6NzQ5ZDeSNInbgkfsCRO8PlxE04zwLCTt2VcPbr4ook2dryp7X5kaKzV5w60waYY6yf+/xSE4/1ETewslTY"
+                    + "rDj1hTNTXLX40N60DzOnE8A0RX85ppRlXhCdfsmENrw47gBso0v8zu3pM7fFJ/T/62ew7GOQH3hrLraNcUo7OfZ7amwAHMUWoJ+Y3Bd8jQmr0baux"
+                    + "C4D8fm+yA=";
+
+    private static final Map<UUID, Integer> NO_JUMP_DELAY = new HashMap<>();
 
     private static final Method GET_HANDLE = findMethod("org.bukkit.craftbukkit.entity.CraftPlayer", "getHandle");
     private static final Class<?> VEC3_CLASS = findClass("net.minecraft.world.phys.Vec3");
@@ -143,9 +172,16 @@ final class ServerPlayerInput {
 
             final boolean onGround = ON_GROUND != null && Boolean.TRUE.equals(ON_GROUND.invoke(handle));
             final boolean inWater = IS_IN_WATER != null && Boolean.TRUE.equals(IS_IN_WATER.invoke(handle));
+            final boolean usingItem = player.isHandRaised() || player.isBlocking();
 
-            // Vanilla forward-only sprint enforcement (no OmniSprint / sideways or backwards sprinting!):
-            // Check angle between actual facing yaw and desired horizontal movement vector.
+            final UUID playerId = player.getUniqueId();
+            int jumpDelay = NO_JUMP_DELAY.getOrDefault(playerId, 0);
+            if (jumpDelay > 0) {
+                jumpDelay--;
+            }
+
+            // Vanilla forward-only sprint enforcement (no OmniSprint / sideways or backwards sprinting,
+            // and never sprinting while blocking/using an item or sneaking):
             final double rawDesiredLen = Math.hypot(desiredVx, desiredVz);
             final float effectiveYaw = updateRotation ? bodyYaw : player.getLocation().getYaw();
             final double yawRad = Math.toRadians(effectiveYaw);
@@ -153,22 +189,23 @@ final class ServerPlayerInput {
             final double faceZ = Math.cos(yawRad);
             final double facingMoveDot = rawDesiredLen > 0.001
                     ? (desiredVx * faceX + desiredVz * faceZ) / rawDesiredLen : 0.0;
-            final boolean canSprint = sprinting && !player.isSneaking() && facingMoveDot >= 0.78;
+            final boolean canSprint = sprinting && !usingItem && !player.isSneaking() && facingMoveDot >= 0.78;
             double effDesiredVx = desiredVx;
             double effDesiredVz = desiredVz;
             double desiredLen = rawDesiredLen;
-            // Cap sideways / backwards movement strictly to vanilla walk speed (~0.215 b/t)
-            if (!canSprint && rawDesiredLen > 0.215) {
-                final double walkScale = 0.215 / rawDesiredLen;
-                effDesiredVx *= walkScale;
-                effDesiredVz *= walkScale;
-                desiredLen = 0.215;
+            // Cap speed strictly to vanilla walk (~0.215 b/t) or item-use slow (0.2x = ~0.043 b/t)
+            final double maxAllowedSpeed = usingItem ? USING_ITEM_SPEED : (canSprint ? 0.285 : WALK_SPEED);
+            if (desiredLen > maxAllowedSpeed) {
+                final double scale = maxAllowedSpeed / desiredLen;
+                effDesiredVx *= scale;
+                effDesiredVz *= scale;
+                desiredLen = maxAllowedSpeed;
             }
 
             // Preserve knockback impulses when recently damaged instead of snapping velocity
             final boolean knockedBack = player.getNoDamageTicks() > 12;
             final double curLen = Math.hypot(vx, vz);
-            if (!onGround && !inWater && !knockedBack && canSprint && desiredLen > 0.05 && curLen > desiredLen * 0.95) {
+            if (!onGround && !inWater && !knockedBack && !usingItem && canSprint && desiredLen > 0.05 && curLen > desiredLen * 0.95) {
                 // Authentic vanilla midair forward sprint-jump glide: carry horizontal momentum with 0.91 drag
                 final double forwardDot = (vx * effDesiredVx + vz * effDesiredVz) / (curLen * desiredLen);
                 if (forwardDot > 0.65) {
@@ -182,6 +219,14 @@ final class ServerPlayerInput {
                 final double blend = knockedBack ? 0.10 : (onGround ? GROUND_ACCEL : AIR_ACCEL);
                 vx += (effDesiredVx - vx) * blend;
                 vz += (effDesiredVz - vz) * blend;
+                if (usingItem && onGround && !knockedBack) {
+                    final double postLen = Math.hypot(vx, vz);
+                    if (postLen > USING_ITEM_SPEED) {
+                        final double clamp = USING_ITEM_SPEED / postLen;
+                        vx *= clamp;
+                        vz *= clamp;
+                    }
+                }
             }
 
             if (Math.abs(vx) < 0.002 && Math.abs(effDesiredVx) < 0.001) {
@@ -191,10 +236,13 @@ final class ServerPlayerInput {
                 vz = 0.0;
             }
 
+            boolean jumped = false;
             if (wantJump) {
-                if (onGround) {
+                if (onGround && jumpDelay == 0) {
                     vy = JUMP_VELOCITY;
-                    // Authentic vanilla LivingEntity.jumpFromGround() forward-only sprint-jump boost (+0.20 b/t)
+                    jumpDelay = VANILLA_JUMP_DELAY_TICKS;
+                    jumped = true;
+                    // Authentic vanilla LivingEntity.jumpFromGround() forward-only sprint-jump boost
                     if (canSprint && !knockedBack && desiredLen > 0.10) {
                         vx += (effDesiredVx / desiredLen) * SPRINT_JUMP_BOOST;
                         vz += (effDesiredVz / desiredLen) * SPRINT_JUMP_BOOST;
@@ -204,18 +252,18 @@ final class ServerPlayerInput {
                 }
             }
 
-            if (inWater) {
-                vx *= WATER_DRAG;
-                vz *= WATER_DRAG;
-                vy = (vy - WATER_GRAVITY) * WATER_DRAG;
+            if (jumpDelay > 0) {
+                NO_JUMP_DELAY.put(playerId, jumpDelay);
             } else {
-                // Apply gravity before move (matches vanilla LivingEntity travel)
-                vy = (vy - GRAVITY) * VERTICAL_DRAG;
-                if (vy < -3.92) {
-                    vy = -3.92;
-                }
+                NO_JUMP_DELAY.remove(playerId);
             }
 
+            // Ensure non-jumping grounded bots pass a slight downward vy so Entity.move keeps onGround=true
+            if (onGround && !jumped && !inWater && vy >= 0.0) {
+                vy = -GRAVITY * VERTICAL_DRAG;
+            }
+
+            // Vanilla LivingEntity.travelInAir() executes Entity.move() FIRST, then applies gravity & drag!
             final Object moveVec = VEC3_CTOR.newInstance(vx, vy, vz);
             MOVE.invoke(handle, MOVER_SELF, moveVec);
 
@@ -223,15 +271,29 @@ final class ServerPlayerInput {
             final boolean horizColl = HORIZONTAL_COLLISION != null && HORIZONTAL_COLLISION.getBoolean(handle);
             final boolean vertColl = VERTICAL_COLLISION != null && VERTICAL_COLLISION.getBoolean(handle);
 
-            if (vertColl) {
-                vy = 0.0;
-            }
-            if (nowOnGround && vy < 0.0) {
+            if (vertColl || (nowOnGround && vy < 0.0)) {
                 vy = 0.0;
             }
             if (horizColl) {
                 vx *= 0.25;
                 vz *= 0.25;
+            }
+
+            // Post-move gravity and drag (exact vanilla order -> 1.252-block jump height, 12-tick airtime)
+            if (inWater) {
+                vx *= WATER_DRAG;
+                vz *= WATER_DRAG;
+                vy = (vy - WATER_GRAVITY) * WATER_DRAG;
+            } else {
+                vy = (vy - GRAVITY) * VERTICAL_DRAG;
+                if (vy < -3.92) {
+                    vy = -3.92;
+                }
+                if (nowOnGround && !onGround) {
+                    // Vanilla landing ground friction so consecutive jumps never stack bhop momentum
+                    vx *= GROUND_FRICTION;
+                    vz *= GROUND_FRICTION;
+                }
             }
 
             SET_DELTA.invoke(handle, vx, vy, vz);
@@ -308,6 +370,20 @@ final class ServerPlayerInput {
      * {@code ServerPlayer} so shared Power-Up and Revive holograms spawned near
      * or on the companion render in the human player's language.
      */
+    /** Applies the official Mojang-signed classic wide-arm Steve skin to a companion player. */
+    static void applyClassicSteveSkin(final Player player) {
+        if (player == null || !player.isOnline()) {
+            return;
+        }
+        try {
+            final PlayerProfile profile = player.getPlayerProfile();
+            profile.setProperty(new ProfileProperty("textures",
+                    CLASSIC_STEVE_TEXTURE_VALUE, CLASSIC_STEVE_TEXTURE_SIGNATURE));
+            player.setPlayerProfile(profile);
+        } catch (final Throwable ignored) {
+        }
+    }
+
     static void syncLocale(final Player bot, final Player reference) {
         if (bot == null) {
             return;
@@ -357,10 +433,17 @@ final class ServerPlayerInput {
         }
     }
 
+    static void forget(final UUID playerId) {
+        if (playerId != null) {
+            NO_JUMP_DELAY.remove(playerId);
+        }
+    }
+
     static void stop(final Player player) {
         if (player == null) {
             return;
         }
+        NO_JUMP_DELAY.remove(player.getUniqueId());
         final Object handle = handle(player);
         if (handle != null) {
             try {
@@ -377,17 +460,27 @@ final class ServerPlayerInput {
                                                       final double desiredVz, final boolean wantJump,
                                                       final boolean sprinting, final float bodyYaw,
                                                       final boolean updateRotation) {
+        final boolean usingItem = player.isHandRaised() || player.isBlocking();
+        double vx = desiredVx;
+        double vz = desiredVz;
+        if (usingItem) {
+            final double len = Math.hypot(vx, vz);
+            if (len > USING_ITEM_SPEED) {
+                vx *= USING_ITEM_SPEED / len;
+                vz *= USING_ITEM_SPEED / len;
+            }
+        }
         final Vector current = player.getVelocity();
         double vy = current.getY();
         if (wantJump && player.isOnGround()) {
             vy = JUMP_VELOCITY;
         }
-        player.setVelocity(new Vector(desiredVx, vy, desiredVz));
-        player.setSprinting(sprinting && !player.isSneaking());
+        player.setVelocity(new Vector(vx, vy, vz));
+        player.setSprinting(sprinting && !usingItem && !player.isSneaking());
         if (updateRotation) {
             player.setRotation(bodyYaw, player.getLocation().getPitch());
         }
-        return new PhysicsResult(player.isOnGround(), false, desiredVx, desiredVz);
+        return new PhysicsResult(player.isOnGround(), false, vx, vz);
     }
 
     private static void disableFlightAbilities(final Object handle) throws ReflectiveOperationException {
