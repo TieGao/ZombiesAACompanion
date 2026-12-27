@@ -9,9 +9,13 @@ softdepend: [BetterStresstestbots]
 commands:
   zcompanion:
     description: Configure and control AI companions
-    usage: /zcompanion <status|enable|disable|tier|ability|reset|summon|dismiss|reload> [...]
+    usage: /zcompanion <status|debug|gui|toggle|enable|disable|tier|ability|reset|summon|dismiss|reload> [...]
     aliases: [zc]
     permission: zombies.play
+  zcgui:
+    description: Open extended ZombiesAA Companion debug GUI (6-row live bot hotbar editor)
+    usage: /zcgui [target|1|2|3]
+    permission: zombies.admin
 permissions:
   zombies.companion.admin:
     description: Allows summon/dismiss/reload companion administration

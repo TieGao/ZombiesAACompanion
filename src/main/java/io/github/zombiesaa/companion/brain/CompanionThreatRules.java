@@ -337,7 +337,8 @@ final class CompanionThreatRules {
             return false;
         }
         final int round = view == null ? 0 : view.round();
-        if (round == 25 || round == 35 || round == 56 || round == 57) {
+        // R40+ late-game booth defense never farms Blobs (prevents R43 Slime Blob wall deadlock!)
+        if (round >= 40 || round == 25 || round == 35 || round == 56 || round == 57) {
             return false;
         }
         final double maxHp = mob.getMaxHealth();
