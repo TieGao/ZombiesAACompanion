@@ -28,7 +28,7 @@ final class CompanionWeaponInventory {
         }
         return switch (weapon.getFamily()) {
             case ZAPPER -> true;
-            case RAINBOW_RIFLE, GOLD_DIGGER -> weapon.getUpgradeLevel() > 0;
+            case RAINBOW_RIFLE, GOLD_DIGGER, DOUBLE_BARREL_SHOTGUN -> weapon.getUpgradeLevel() > 0;
             default -> false;
         };
     }
@@ -83,7 +83,11 @@ final class CompanionWeaponInventory {
         if (rainbowSlot >= 0) {
             return rainbowSlot;
         }
-        return findLowAmmoSlotForFamily(actions, bot, gp, WeaponFamily.GOLD_DIGGER, true, 0.40);
+        final int gdSlot = findLowAmmoSlotForFamily(actions, bot, gp, WeaponFamily.GOLD_DIGGER, true, 0.40);
+        if (gdSlot >= 0) {
+            return gdSlot;
+        }
+        return findLowAmmoSlotForFamily(actions, bot, gp, WeaponFamily.DOUBLE_BARREL_SHOTGUN, true, 0.35);
     }
 
     static int findLowAmmoSlotForFamily(final CompanionActions actions, final Player bot, final GamePlayer gp,
@@ -105,13 +109,50 @@ final class CompanionWeaponInventory {
         return -1;
     }
 
-    /** Secondary upgrade priority at Ferris Ultimate Machine: Rainbow Rifle III -> Gold Digger V. */
-    static int findNextSecondaryUltimateSlot(final CompanionActions actions, final Player bot) {
+    /**
+     * Secondary upgrade priority at Ferris Ultimate Machine:
+     * Rainbow Rifle III -> Gold Digger V -> DBSG III.
+     * Support healers also upgrade their remaining best unmaxed firearm (e.g. Shotgun/Rifle)
+     * so they stay effective with Frozen Bullets even without Lucky Chest guns.
+     */
+    static int findNextSecondaryUltimateSlot(final CompanionActions actions, final Player bot,
+                                             final boolean supportHealer) {
         final int rainbowSlot = findUnmaxedFamilySlot(actions, bot, WeaponFamily.RAINBOW_RIFLE);
         if (rainbowSlot >= 0) {
             return rainbowSlot;
         }
-        return findUnmaxedFamilySlot(actions, bot, WeaponFamily.GOLD_DIGGER);
+        final int gdSlot = findUnmaxedFamilySlot(actions, bot, WeaponFamily.GOLD_DIGGER);
+        if (gdSlot >= 0) {
+            return gdSlot;
+        }
+        // Double Barrel Shotgun can substitute for Gold Digger if Gold Digger wasn't rolled
+        if (!ownsFamily(actions, bot, WeaponFamily.GOLD_DIGGER)) {
+            final int dbsSlot = findUnmaxedFamilySlot(actions, bot, WeaponFamily.DOUBLE_BARREL_SHOTGUN);
+            if (dbsSlot >= 0) {
+                return dbsSlot;
+            }
+        }
+        if (supportHealer && bot != null) {
+            int bestSlot = -1;
+            int bestRank = Integer.MIN_VALUE;
+            for (int slot = 1; slot <= 3; slot++) {
+                final WeaponType type = actions.weaponOf(bot.getInventory().getItem(slot));
+                if (type == null || !type.isFirearm() || type.isMaxUpgrade()) {
+                    continue;
+                }
+                if (type.getFamily() == WeaponFamily.FLAMETHROWER
+                        || type.getFamily() == WeaponFamily.PUNCHER) {
+                    continue;
+                }
+                final int rank = weaponPriorityRank(type);
+                if (rank > bestRank) {
+                    bestRank = rank;
+                    bestSlot = slot;
+                }
+            }
+            return bestSlot;
+        }
+        return -1;
     }
 
     static int findUnmaxedFamilySlot(final CompanionActions actions, final Player bot, final WeaponFamily family) {
@@ -124,11 +165,36 @@ final class CompanionWeaponInventory {
         return -1;
     }
 
+    /**
+     * Core graduation requirement: Zapper + Lightning Rod.
+     * Rainbow Rifle is ideal and Double Barrel Shotgun can substitute for Gold Digger,
+     * so bots stop wasting endless gold on Lucky Chest once Zapper + Lightning Rod are secured!
+     */
     static boolean hasGraduatedLoadout(final CompanionActions actions, final Player bot, final GamePlayer gp) {
         return ownsFamily(actions, bot, WeaponFamily.ZAPPER)
-                && ownsFamily(actions, bot, WeaponFamily.RAINBOW_RIFLE)
-                && ownsFamily(actions, bot, WeaponFamily.GOLD_DIGGER)
                 && gp != null && gp.getSkill() == SkillType.LIGHTNING_ROD;
+    }
+
+    /** Combined combat + economy power score used for pre-R25 yielding and R25 healer demotion. */
+    static double loadoutPowerScore(final CompanionActions actions, final Player bot, final GamePlayer gp) {
+        double score = 0.0;
+        if (bot != null) {
+            for (int slot = 1; slot <= 3; slot++) {
+                final WeaponType type = actions.weaponOf(bot.getInventory().getItem(slot));
+                if (type != null && type.isFirearm()) {
+                    score += weaponPriorityRank(type);
+                }
+            }
+        }
+        if (gp != null) {
+            if (gp.getSkill() == SkillType.LIGHTNING_ROD) {
+                score += 60.0;
+            } else if (gp.getSkill() == SkillType.HEAL) {
+                score += 25.0;
+            }
+            score += gp.getKills() * 2.0;
+        }
+        return score;
     }
 
     static boolean ownsAnyChestWeapon(final CompanionActions actions, final Player bot) {

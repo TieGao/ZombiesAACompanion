@@ -112,9 +112,10 @@ public final class CompanionBrain {
     private static final double BOOTH_TRAPDOOR_Y = 72.19;
     private static final double BOOTH_TRAPDOOR_Z = 14.50;
     private static final double BOOTH_WALL_X = 15.16;
+    private static final double BOOTH_GIANT_DPS_X = 14.70;
     private static final double BOOTH_LEDGE_Y = 73.00;
     private static final double BOOTH_SAFE_CORNER_Z = 15.65;
-    private static final double BOOTH_GIANT_DPS_Z = 13.35;
+    private static final double BOOTH_GIANT_DPS_Z = 13.30;
     private static final double BOOTH_BOMB_CENTER_Z = 14.50;
     private static final double GIANT_TRAPPED_X = 16.78;
     private static final double GIANT_TRAPPED_Z = 19.09;
@@ -122,8 +123,8 @@ public final class CompanionBrain {
     private static final float BOOTH_PITCH = 22.0f;
     private static final float BOMB_TRAPDOOR_YAW = 90.15f;
     private static final float BOMB_TRAPDOOR_PITCH = 2.10f;
-    private static final float GIANT_DPS_YAW = 359.85f;
-    private static final float GIANT_DPS_PITCH = -15.75f;
+    private static final float GIANT_DPS_YAW = -2.10f;
+    private static final float GIANT_DPS_PITCH = -16.05f;
     private static final double PASSIVE_REVIVE_RADIUS = 2.9;
 
     // Parity constants from ThreatUtils / SmartHandler / GiantWarningSequence
@@ -403,6 +404,9 @@ public final class CompanionBrain {
             }
         }
 
+        // Evaluate squad-wide R25+ Healer demotion & pre-R25 economy sharing/yielding
+        updateSquadRolesAndYielding(view, handles);
+
         // Round >= 4 Door-Fund Yielding:
         // If Roller Coaster is still closed and NO live companion has reached 1,500G yet,
         // funnel zombie kills/hits to the richest live companion so we never miss R5-R7 Spree!
@@ -484,6 +488,12 @@ public final class CompanionBrain {
         final boolean shoppingSpree = view.session() != null
                 && view.session().isPowerUpActive(PowerUpType.SHOPPING_SPREE, now);
         if (shoppingSpree) {
+            final boolean spreeNeedsBoost = handle.isSupportHealer()
+                    ? (round < 30 && gp.getSkill() != SkillType.HEAL)
+                    : !hasGraduatedLoadout(bot, gp);
+            if (spreeNeedsBoost && handle.chestDesire() < 25) {
+                handle.adjustChestDesire(25 - handle.chestDesire()); // 100G Spree is cheap enough to try rolling
+            }
             handle.markSawShoppingSpree();
         }
         final boolean instaKill = view.session() != null
@@ -802,7 +812,11 @@ public final class CompanionBrain {
         }
 
         // 3. Shopping Spree high-priority rush (open Roller Coaster door & roll Lucky Chest)
-        if (shoppingSpree && handle.has(CompanionAbility.LUCKY_CHEST) && !hasGraduatedLoadout(bot, gp)) {
+        // Healers also take advantage of 100G Spree rolls if they still lack Heal skill (or < R25 without Zapper).
+        final boolean spreeUsefulForRole = !handle.isSupportHealer()
+                ? !hasGraduatedLoadout(bot, gp)
+                : (gp.getSkill() != SkillType.HEAL || (round < 25 && !ownsFamily(bot, WeaponFamily.ZAPPER)));
+        if (shoppingSpree && handle.has(CompanionAbility.LUCKY_CHEST) && spreeUsefulForRole) {
             if (tryShoppingSpreeRush(handle, bot, gp, view, now, visibleTarget, holdFire)) {
                 announceStage(handle, bot, gp, view, now,
                         coasterOpenNow ? "购物狂潮：狂抽幸运箱" : "购物狂潮：开过山车门");
@@ -1252,7 +1266,7 @@ public final class CompanionBrain {
                 final double distToTrapped = Math.hypot(
                         mob.getLocation().getX() - GIANT_TRAPPED_X,
                         mob.getLocation().getZ() - GIANT_TRAPPED_Z);
-                if (distToTrapped <= 3.0) {
+                if (distToTrapped <= 4.5) {
                     trappedGiantReady = true;
                 } else {
                     return false; // Wait in safe corner until all Giants settle
@@ -1325,23 +1339,183 @@ public final class CompanionBrain {
         handle.setNextRefillAtMillis(now + 1_500L);
     }
 
+    /**
+     * Squad-wide role & economy balancing:
+     * <ul>
+     *   <li><b>R25+ Healer demotion:</b> Any companion that still lacks core graduation
+     *       (Zapper + Lightning Rod) by R25 gives up endless chest rolling and switches
+     *       to Support Healer (Heal skill + Quick Revive + Frozen Bullets + Extra Health,
+     *       never Quick Fire / Ultimate perk, while still upgrading weapons at Ferris).</li>
+     *   <li><b>Pre-R25 economy yielding:</b> When 2+ companions are live, Roller Coaster
+     *       is open, and at least one companion still lacks Zapper, the highest-scoring
+     *       companion (weapon + kills score) gently throttles non-emergency DPS so lagging
+     *       teammates can farm gold for Lucky Chest.</li>
+     * </ul>
+     */
+    private void updateSquadRolesAndYielding(final GameView view,
+                                             final Collection<CompanionHandle> handles) {
+        final int round = view.round();
+        final boolean coasterOpen = isDoorOpen(view, DOOR_ROLLER_COASTER);
+
+        CompanionHandle highestHandle = null;
+        double highestScore = Double.NEGATIVE_INFINITY;
+        CompanionHandle lowestHandle = null;
+        double lowestScore = Double.POSITIVE_INFINITY;
+        CompanionHandle existingHealer = null;
+        CompanionHandle firstZeroDesireCandidate = null;
+        CompanionHandle lowestUngraduatedR25 = null;
+        double lowestUngraduatedScore = Double.POSITIVE_INFINITY;
+        boolean anyMissingZapper = false;
+        int liveCount = 0;
+
+        for (final CompanionHandle h : handles) {
+            h.setEconomyYielding(false);
+            final Player bot = Bukkit.getPlayer(h.uuid());
+            final GamePlayer gp = view.player(h.uuid());
+            if (bot == null || !bot.isOnline() || gp == null || gp.isDowned() || gp.isDead()) {
+                if (h.isSupportHealer()) {
+                    existingHealer = h;
+                }
+                continue;
+            }
+            liveCount++;
+            final boolean hasZapper = ownsFamily(bot, WeaponFamily.ZAPPER);
+            final boolean coreGrad = hasGraduatedLoadout(bot, gp);
+            if (!hasZapper) {
+                anyMissingZapper = true;
+            }
+            // Comeback clause: if a Support Healer hasn't locked into healer perks yet
+            // (no Quick Revive / Frozen Bullets) and lands Zapper + Lightning Rod while
+            // rolling for Heal, immediately promote back to DPS and free the Healer slot!
+            if (h.isSupportHealer() && coreGrad
+                    && !gp.hasPerk(PerkType.QUICK_REVIVE) && !gp.hasPerk(PerkType.FROZEN_BULLETS)) {
+                h.setSupportHealer(false);
+            }
+            if (h.isSupportHealer()) {
+                existingHealer = h;
+            }
+            final double score = CompanionWeaponInventory.loadoutPowerScore(actions, bot, gp);
+            if (score > highestScore) {
+                highestScore = score;
+                highestHandle = h;
+            }
+            if (score < lowestScore) {
+                lowestScore = score;
+                lowestHandle = h;
+            }
+            if (!h.isSupportHealer() && h.chestDesire() <= 0 && !hasZapper
+                    && firstZeroDesireCandidate == null) {
+                firstZeroDesireCandidate = h;
+            }
+            if (!h.isSupportHealer() && round >= 25 && !coreGrad && score < lowestUngraduatedScore) {
+                lowestUngraduatedScore = score;
+                lowestUngraduatedR25 = h;
+            }
+        }
+
+        // Enforce AT MOST ONE Support Healer per game:
+        // 1) First bot whose chestDesire hits 0 without Zapper takes the unique Healer slot.
+        // 2) Otherwise at R25+, the lowest-scoring ungraduated bot takes the unique Healer slot.
+        // All other bots remain DPS (and must roll until they at least secure Zapper).
+        if (existingHealer == null) {
+            final CompanionHandle chosenHealer = firstZeroDesireCandidate != null
+                    ? firstZeroDesireCandidate : lowestUngraduatedR25;
+            if (chosenHealer != null) {
+                chosenHealer.setSupportHealer(true);
+                final GamePlayer gp = view.player(chosenHealer.uuid());
+                // Grant a small 35-desire budget if the new healer still needs to roll Heal skill
+                if (gp != null && gp.getSkill() != SkillType.HEAL && chosenHealer.chestDesire() < 35) {
+                    chosenHealer.adjustChestDesire(35 - chosenHealer.chestDesire());
+                }
+            }
+        }
+
+        // Pre-R25 economy yielding: highest-scoring bot yields kills when a teammate lacks Zapper
+        if (round < 25 && coasterOpen && liveCount >= 2 && anyMissingZapper && highestHandle != null) {
+            final Player topBot = Bukkit.getPlayer(highestHandle.uuid());
+            if (topBot != null && (ownsFamily(topBot, WeaponFamily.ZAPPER)
+                    || highestScore >= lowestScore + 90.0)) {
+                highestHandle.setEconomyYielding(true);
+            }
+        }
+    }
+
     private Location boothSlotTarget(final org.bukkit.World world, final int slot,
                                      final int round, final boolean giantDps) {
-        final double slotOffset = Math.max(0, Math.min(2, slot - 1)) * 0.30;
+        final double slotOffset = Math.max(0, Math.min(2, slot - 1)) * 0.28;
+        final double x;
         final double z;
         if (isDaBombRound(round)) {
+            x = BOOTH_WALL_X;
             z = BOOTH_BOMB_CENTER_Z + (slot - 2) * 0.18;
         } else if (giantDps) {
+            // Exact Giant DPS spot (14.70, 73.00, 13.30) — NOT pushed left against x=15.16 wall!
+            x = BOOTH_GIANT_DPS_X;
             z = BOOTH_GIANT_DPS_Z + slotOffset;
         } else {
+            x = BOOTH_WALL_X;
             z = BOOTH_SAFE_CORNER_Z - slotOffset;
         }
-        return new Location(world, BOOTH_WALL_X, BOOTH_LEDGE_Y, z);
+        return new Location(world, x, BOOTH_LEDGE_Y, z);
+    }
+
+    /** True when no non-Giant, non-Ghast ground mobs are near the booth (safe for Shift+D lean-out). */
+    private boolean isOnlyGiantsOrGhastsAround(final GameView view, final Location boothRef) {
+        for (final LivingEntity mob : view.liveZombies()) {
+            if (mob == null || !mob.isValid() || mob.isDead()
+                    || !mob.getWorld().equals(boothRef.getWorld())) {
+                continue;
+            }
+            if (mob.getType() == EntityType.GIANT || mob.getType() == EntityType.GHAST) {
+                continue;
+            }
+            if (mob.getLocation().distanceSquared(boothRef) <= 9.0 * 9.0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Multi-height raytrace for Giants: Bukkit's {@code hasLineOfSight(giant)} only
+     * checks {@code giant.getEyeLocation()} (y≈81.4, blocked by the booth awning!).
+     * Checking upper/mid torso heights finds the exact unobstructed headshot/crit
+     * angle through the fence gate (~pitch -16.05°) from (14.70, 73.00, 13.30).
+     */
+    private Location findClearGiantAimPoint(final Player bot, final LivingEntity giant) {
+        if (bot == null || giant == null || !giant.isValid() || giant.isDead()
+                || !bot.getWorld().equals(giant.getWorld())) {
+            return null;
+        }
+        final Location eye = bot.getEyeLocation();
+        final double height = Math.max(4.0, giant.getHeight());
+        final double[] ratios = {0.62, 0.54, 0.70, 0.46, 0.78, 0.86};
+        for (final double ratio : ratios) {
+            final Location aim = giant.getLocation().add(0.0, height * ratio, 0.0);
+            final Vector diff = aim.toVector().subtract(eye.toVector());
+            final double dist = diff.length();
+            if (dist < 0.2) {
+                return aim;
+            }
+            final org.bukkit.util.RayTraceResult hit = bot.getWorld().rayTraceBlocks(
+                    eye, diff.normalize(), dist,
+                    org.bukkit.FluidCollisionMode.NEVER, true);
+            if (hit == null) {
+                return aim;
+            }
+        }
+        return null;
     }
 
     private void holdBoothPosition(final CompanionHandle handle, final Player bot,
                                    final GameView view, final int round, final boolean giantDps,
                                    final long now) {
+        holdBoothPosition(handle, bot, view, round, giantDps, bot.isSneaking(), now);
+    }
+
+    private void holdBoothPosition(final CompanionHandle handle, final Player bot,
+                                   final GameView view, final int round, final boolean giantDps,
+                                   final boolean passiveReviving, final long now) {
         final boolean bombWave1 = isDaBombRound(round) && isDaBombWave1Phase(view, bot, round, now);
         final Location target;
         final boolean braceWallX;
@@ -1349,6 +1523,8 @@ public final class CompanionBrain {
         final boolean jumpIfLow;
         final float yaw;
         final float pitch;
+        boolean wantSneakLean = false;
+
         if (bombWave1) {
             target = new Location(bot.getWorld(), BOOTH_TRAPDOOR_X, BOOTH_TRAPDOOR_Y, BOOTH_TRAPDOOR_Z);
             braceWallX = false;
@@ -1363,16 +1539,27 @@ public final class CompanionBrain {
             jumpIfLow = bot.getLocation().getY() < 72.75;
             yaw = BOMB_TRAPDOOR_YAW;
             pitch = BOMB_TRAPDOOR_PITCH;
-        } else {
-            target = boothSlotTarget(bot.getWorld(), handle.slot(), round, giantDps);
-            braceWallX = true;
-            // World-space corner lock: Giant DPS wedges into -Z north corner; Safe Corner wedges into +Z south corner
-            braceCornerZ = giantDps ? -1 : 1;
+        } else if (giantDps) {
+            final Location boothRef = new Location(bot.getWorld(), BOOTH_GIANT_DPS_X, BOOTH_LEDGE_Y, BOOTH_GIANT_DPS_Z);
+            final boolean onlyGiants = isOnlyGiantsOrGhastsAround(view, boothRef);
+            // Never shove left (+X) against the wall in Giant DPS mode; hold Shift+D onto x=14.70 west edge!
+            wantSneakLean = onlyGiants;
+            target = boothSlotTarget(bot.getWorld(), handle.slot(), round, true);
+            braceWallX = false;
+            braceCornerZ = -1;
             jumpIfLow = false;
-            yaw = giantDps ? GIANT_DPS_YAW : BOOTH_YAW;
-            pitch = giantDps ? GIANT_DPS_PITCH : BOOTH_PITCH;
+            yaw = GIANT_DPS_YAW;
+            pitch = GIANT_DPS_PITCH;
+        } else {
+            target = boothSlotTarget(bot.getWorld(), handle.slot(), round, false);
+            braceWallX = true;
+            braceCornerZ = 1;
+            jumpIfLow = false;
+            yaw = BOOTH_YAW;
+            pitch = BOOTH_PITCH;
         }
-        navigator.holdExactSpot(bot, target, movementSpeed(handle.tier()) * 0.85,
+        actions.setSneaking(bot, passiveReviving || wantSneakLean);
+        navigator.holdExactSpot(bot, target, movementSpeed(handle.tier()) * (wantSneakLean ? 0.55 : 0.85),
                 jumpIfLow, braceWallX, braceCornerZ, yaw, pitch, 350L);
     }
 
@@ -1478,7 +1665,7 @@ public final class CompanionBrain {
                 bombWave1 ? "后期战术：活板门清第1波"
                         : (daBombRound ? "后期战术：亭子中心防炸"
                         : (giantDps ? "后期战术：亭子北角打巨人" : "后期战术：亭子安全格挡")));
-        holdBoothPosition(handle, bot, view, round, giantDps, now);
+        holdBoothPosition(handle, bot, view, round, giantDps, passiveReviving, now);
 
         // Combat inside the booth:
         // - Passive Shift-revive runs simultaneously if any teammate is downed inside the booth!
@@ -1527,8 +1714,13 @@ public final class CompanionBrain {
             if (mob == null || !mob.isValid() || mob.isDead()
                     || !mob.getWorld().equals(bot.getWorld())
                     || mob.getLocation().distanceSquared(bot.getLocation()) > 38.0 * 38.0
-                    || !bot.hasLineOfSight(mob)
                     || shouldHoldFireForBlob(mob, bot, view, instaKill)) {
+                continue;
+            }
+            final boolean hasLos = mob.getType() == EntityType.GIANT
+                    ? (findClearGiantAimPoint(bot, mob) != null)
+                    : bot.hasLineOfSight(mob);
+            if (!hasLos) {
                 continue;
             }
             if (isShotBlockedByProtectedBlob(bot,
@@ -1718,8 +1910,16 @@ public final class CompanionBrain {
             return false;
         }
 
-        // Stage 3: Farm Lucky Chest until holding graduation 4-piece (Zapper + Rainbow Rifle + Gold Digger + Lightning Rod)
-        if (handle.has(CompanionAbility.LUCKY_CHEST) && !hasGraduatedLoadout(bot, gp)) {
+        // Stage 3: Farm Lucky Chest!
+        // - Unique Healer: only rolls up to R29 while lacking Heal skill and desire > 0.
+        // - DPS: MUST keep rolling until at least holding Zapper (even if desire hit 0 after
+        //        another bot already took the unique Healer slot); once Zapper is secured,
+        //        rolls for Lightning Rod only while desire > 0, then moves on to Ultimate/Perks/Armor.
+        final boolean hasZapperNow = ownsFamily(bot, WeaponFamily.ZAPPER);
+        final boolean needChestRoll = handle.isSupportHealer()
+                ? (round < 30 && gp.getSkill() != SkillType.HEAL && handle.chestDesire() > 0)
+                : (!hasZapperNow || (!hasGraduatedLoadout(bot, gp) && handle.chestDesire() > 0));
+        if (handle.has(CompanionAbility.LUCKY_CHEST) && needChestRoll) {
             // Do not fight with urgent main-gun ammo refill! Finish refilling before rolling again.
             if (handle.has(CompanionAbility.AUTO_REFILL)
                     && gp.getGold() >= ammoRefillCost(round)
@@ -1738,7 +1938,8 @@ public final class CompanionBrain {
                     if (threat != null && handle.has(CompanionAbility.SHOOT)) {
                         aimAndShoot(handle, bot, gp, view, threat, now);
                     }
-                    announceStage(handle, bot, gp, view, now, "刷幸运箱冲毕业枪");
+                    announceStage(handle, bot, gp, view, now,
+                            handle.isSupportHealer() ? "奶妈位：抽治疗术" : "刷幸运箱冲电击枪+电击棒");
                     if (bot.getLocation().distance(stand) > 2.8) {
                         navigator.moveToward(bot, stand, 0.8, movementSpeed(handle.tier()), 0);
                         handle.setLastAction("go farm lucky chest");
@@ -1748,8 +1949,10 @@ public final class CompanionBrain {
                     return true;
                 }
             }
-            // Strict stage gate: never jump ahead to Ferris Wheel while still farming 4-piece graduation!
-            return false;
+            // Strict stage gate for DPS bots before R25; healers fall through if gold < 1000
+            if (!handle.isSupportHealer()) {
+                return false;
+            }
         }
 
         // Stage 4: Open Ferris Wheel (1500G) — hard gate until open
@@ -1799,10 +2002,46 @@ public final class CompanionBrain {
             return false;
         }
 
-        // Stage 7: Buy Quick Fire (快速射击) + Extra Health Tier 1..4 at Bumper Cars Perk Vending!
+        // Stage 7: Bumper Cars Perks!
+        // - Support Healer: Quick Revive -> Frozen Bullets -> Extra Health 1..4 (NEVER Quick Fire / Ultimate perk!)
+        // - Standard DPS: Quick Fire -> Extra Health 1..4
+        final boolean hasQuickRevive = gp.hasPerk(PerkType.QUICK_REVIVE);
+        final boolean hasFrozenBullets = gp.hasPerk(PerkType.FROZEN_BULLETS);
         final boolean hasQuickFire = gp.hasPerk(PerkType.QUICK_FIRE);
         final int extraHealthTier = gp.getPerkTier(PerkType.EXTRA_HEALTH);
-        if (!hasQuickFire || extraHealthTier < 4) {
+        if (handle.isSupportHealer()) {
+            final boolean hasFreePerkSlot = gp.getPerks().size() < GamePlayer.MAX_PERKS;
+            PerkType healerPerk = null;
+            long healerPerkCost = Long.MAX_VALUE;
+            String healerStageLabel = null;
+            if (!hasQuickRevive && hasFreePerkSlot) {
+                healerPerk = PerkType.QUICK_REVIVE;
+                healerPerkCost = PerkType.QUICK_REVIVE.getBaseCost();
+                healerStageLabel = "奶妈位：购买快速复活";
+            } else if (!hasFrozenBullets && hasFreePerkSlot) {
+                healerPerk = PerkType.FROZEN_BULLETS;
+                healerPerkCost = PerkType.FROZEN_BULLETS.getBaseCost();
+                healerStageLabel = "奶妈位：购买冰冻子弹";
+            } else if (extraHealthTier < 4 && (extraHealthTier > 0 || hasFreePerkSlot)) {
+                healerPerk = PerkType.EXTRA_HEALTH;
+                healerPerkCost = extraHealthNextCost(extraHealthTier);
+                healerStageLabel = "奶妈位：升级额外生命 (" + (extraHealthTier + 1) + "/4)";
+            }
+            if (healerPerk != null) {
+                if (gold >= healerPerkCost) {
+                    final ComponentDefinition vending = findComponent(view,
+                            ComponentType.PERK_VENDING, "real_perk_vending_bumper");
+                    if (vending != null) {
+                        if (threat != null && handle.has(CompanionAbility.SHOOT)) {
+                            aimAndShoot(handle, bot, gp, view, threat, now);
+                        }
+                        announceStage(handle, bot, gp, view, now, healerStageLabel);
+                        return approachAndBuyPerk(handle, bot, view, vending, healerPerk, now);
+                    }
+                }
+                return false;
+            }
+        } else if (!hasQuickFire || extraHealthTier < 4) {
             final PerkType wantedPerk = !hasQuickFire ? PerkType.QUICK_FIRE : PerkType.EXTRA_HEALTH;
             final long perkCost = !hasQuickFire ? PerkType.QUICK_FIRE.getBaseCost()
                     : extraHealthNextCost(extraHealthTier);
@@ -1821,8 +2060,8 @@ public final class CompanionBrain {
             return false;
         }
 
-        // Stage 8: Upgrade Rainbow Rifle -> III, then Gold Digger -> V at Ferris Ultimate Machine
-        final int secondaryUltSlot = findNextSecondaryUltimateSlot(bot);
+        // Stage 8: Upgrade Rainbow Rifle -> III, Gold Digger -> V (or DBSG / healer's best gun) at Ferris Ultimate Machine
+        final int secondaryUltSlot = findNextSecondaryUltimateSlot(bot, handle.isSupportHealer());
         if (secondaryUltSlot >= 0) {
             if (gold >= 1_500L) {
                 final ComponentDefinition ult = findComponent(view,
@@ -1831,7 +2070,8 @@ public final class CompanionBrain {
                     if (threat != null && handle.has(CompanionAbility.SHOOT)) {
                         aimAndShoot(handle, bot, gp, view, threat, now);
                     }
-                    announceStage(handle, bot, gp, view, now, "强化彩虹步枪/黄金矿枪");
+                    announceStage(handle, bot, gp, view, now,
+                            handle.isSupportHealer() ? "奶妈位：强化武器" : "强化彩虹步枪/黄金矿枪");
                     return approachStandAndUse(handle, bot, view,
                             new Location(bot.getWorld(), 21.5, 71.0, 30.5),
                             ult, "ultimate secondary", now, secondaryUltSlot);
@@ -1889,7 +2129,9 @@ public final class CompanionBrain {
         // if ULTIMATE perk is disabled (Official mode), grab Quick Revive (500G) for 0.3s booth revives!
         if (gp.hasFullDiamondArmor() && view.session() != null) {
             final int playerCount = view.session().getEffectivePlayerCount();
-            final boolean ultEnabled = view.session().getGameplayOptions().ultimatePerk();
+            // Support Healers NEVER buy ULTIMATE perk — they keep Quick Revive + Extra Health!
+            final boolean ultEnabled = !handle.isSupportHealer()
+                    && view.session().getGameplayOptions().ultimatePerk();
             final ComponentDefinition vending = findComponent(view,
                     ComponentType.PERK_VENDING, "real_perk_vending_bumper");
             if (vending != null) {
@@ -2044,7 +2286,23 @@ public final class CompanionBrain {
             return;
         }
         if (equipped == SkillType.HEAL) {
-            if (hpRatio <= 0.55) {
+            boolean teammateHurt = false;
+            for (final Player ally : view.onlinePlayers()) {
+                if (ally == null || !ally.isOnline() || ally.getUniqueId().equals(bot.getUniqueId())
+                        || !ally.getWorld().equals(bot.getWorld())) {
+                    continue;
+                }
+                final GamePlayer allyGp = view.player(ally.getUniqueId());
+                if (allyGp != null && !allyGp.isDowned() && !allyGp.isDead()
+                        && ally.getLocation().distanceSquared(bot.getLocation()) <= 8.0 * 8.0) {
+                    final double allyRatio = ally.getHealth() / Math.max(1.0, ally.getMaxHealth());
+                    if (allyRatio <= 0.72) {
+                        teammateHurt = true;
+                        break;
+                    }
+                }
+            }
+            if (hpRatio <= 0.60 || teammateHurt) {
                 actions.useSkill(bot, "heal");
             }
             return;
@@ -2456,8 +2714,8 @@ public final class CompanionBrain {
         return true;
     }
 
-    private int findNextSecondaryUltimateSlot(final Player bot) {
-        return CompanionWeaponInventory.findNextSecondaryUltimateSlot(actions, bot);
+    private int findNextSecondaryUltimateSlot(final Player bot, final boolean supportHealer) {
+        return CompanionWeaponInventory.findNextSecondaryUltimateSlot(actions, bot, supportHealer);
     }
 
     private int findUnmaxedFamilySlot(final Player bot, final WeaponFamily family) {
@@ -2629,8 +2887,10 @@ public final class CompanionBrain {
         if (chestState.state() != ChestVisualState.READY_TO_CLAIM || !isChestOwnedBy(chestState, bot)) {
             return false;
         }
+        // Score this revealed roll once to update Lucky Chest desire (shit=-25, dup=-15, first Zapper=+25, etc.)
+        updateChestDesireOnReveal(handle, bot, gp, chest.id(), chestState.label());
         final int targetSlot = CompanionLuckyChestHelper.resolveClaimTargetSlot(
-                actions, bot, gp, view, chestState.label());
+                actions, bot, gp, view, chestState.label(), handle.isSupportHealer());
         if (targetSlot < 0) {
             return false;
         }
@@ -2652,6 +2912,59 @@ public final class CompanionBrain {
         handle.setNextShopAtMillis(now + 1_200L);
         handle.setLastAction("claimed reward");
         return true;
+    }
+
+    /**
+     * Updates the bot's Lucky Chest desire (0..100, starts at 80) once per revealed roll:
+     * <ul>
+     *   <li>First Zapper: +30</li>
+     *   <li>First Rainbow Rifle: +15</li>
+     *   <li>First desired role skill (Lightning Rod for DPS / Heal for Healer): +15</li>
+     *   <li>First Gold Digger / Double Barrel Shotgun: +8</li>
+     *   <li>Off-role skill (Heal for DPS / Lightning Rod for Healer): -5</li>
+     *   <li>Duplicate owned weapon or skill: -15</li>
+     *   <li>Garbage (Flamethrower / The Puncher / starter Rifle/Shotgun): -20</li>
+     * </ul>
+     */
+    private void updateChestDesireOnReveal(final CompanionHandle handle, final Player bot,
+                                           final GamePlayer gp, final String chestId,
+                                           final String claimLabel) {
+        if (claimLabel == null || claimLabel.isBlank()) {
+            return;
+        }
+        final String key = chestId + ":" + claimLabel + ":" + (System.currentTimeMillis() / 12_000L);
+        if (!handle.markChestRevealScored(key)) {
+            return;
+        }
+        final String lower = claimLabel.toLowerCase(Locale.ROOT);
+        final int rank = rewardRankFromLabel(lower);
+        final WeaponFamily family = rewardFamilyFromLabel(lower);
+        final int delta;
+        if (rank < 0 || family == WeaponFamily.SHOTGUN || family == WeaponFamily.RIFLE) {
+            delta = -20; // Shit roll (Flamethrower / Puncher / basic wall gun)
+        } else if (family == null) {
+            final boolean isLightning = lower.contains("电击棒") || lower.contains("闪电棒")
+                    || lower.contains("lightning");
+            final SkillType rolledSkill = isLightning ? SkillType.LIGHTNING_ROD : SkillType.HEAL;
+            final SkillType wantedSkill = handle.isSupportHealer()
+                    ? SkillType.HEAL : SkillType.LIGHTNING_ROD;
+            if (gp != null && gp.getSkill() == rolledSkill) {
+                delta = -15; // Duplicate skill
+            } else if (rolledSkill == wantedSkill) {
+                delta = 15;  // Desired role skill!
+            } else {
+                delta = -5;  // Off-role skill
+            }
+        } else if (ownsFamily(bot, family)) {
+            delta = -15; // Duplicate weapon
+        } else if (family == WeaponFamily.ZAPPER) {
+            delta = 30;  // First Zapper!
+        } else if (family == WeaponFamily.RAINBOW_RIFLE) {
+            delta = 15;  // First Rainbow Rifle
+        } else {
+            delta = 8;   // First Gold Digger / Double Barrel Shotgun
+        }
+        handle.adjustChestDesire(delta);
     }
 
     private void selectWorstReplaceableSlot(final Player bot) {
@@ -3275,21 +3588,44 @@ public final class CompanionBrain {
 
     private void aimAndShoot(final CompanionHandle handle, final Player bot, final GamePlayer gp,
                              final GameView view, final LivingEntity target, final long now) {
-        if (target == null || !target.isValid() || target.isDead() || !bot.hasLineOfSight(target)) {
+        if (target == null || !target.isValid() || target.isDead()) {
+            return;
+        }
+        final Location giantClearAim = target.getType() == EntityType.GIANT
+                ? findClearGiantAimPoint(bot, target) : null;
+        if (target.getType() == EntityType.GIANT) {
+            if (giantClearAim == null && !bot.hasLineOfSight(target)) {
+                return;
+            }
+        } else if (!bot.hasLineOfSight(target)) {
             return;
         }
         final boolean instaKill = view.session() != null
                 && view.session().isPowerUpActive(PowerUpType.INSTA_KILL, now);
+        // Pre-R25 economy sharing: highest-scoring bot throttles fire slightly when safe so
+        // lower-economy teammates can farm gold for Lucky Chest!
+        if (handle.isEconomyYielding() && !instaKill && target.getType() != EntityType.GIANT
+                && !isLateHighThreatMob(target)) {
+            final double hpRatio = bot.getHealth() / Math.max(1.0, bot.getMaxHealth());
+            final double targetDistSq = target.getLocation().distanceSquared(bot.getLocation());
+            if (hpRatio > 0.72 && targetDistSq > 4.5 * 4.5
+                    && now - handle.lastYieldShotAtMillis() < 650L) {
+                return;
+            }
+            handle.setLastYieldShotAtMillis(now);
+        }
         // Hard guard: never shoot a protected Blob (growing Blob, or any economy Blob during Insta-Kill)
         if (shouldHoldFireForBlob(target, bot, view, instaKill)) {
             return;
         }
         actions.clearActiveItem(bot);
         final Location eye = bot.getEyeLocation();
-        final Location aimPoint = handle.has(CompanionAbility.HEADSHOT)
+        final Location aimPoint = giantClearAim != null
+                ? giantClearAim
+                : (handle.has(CompanionAbility.HEADSHOT)
                 && ThreadLocalRandom.current().nextDouble() < handle.tier().headshotBias()
                 ? target.getEyeLocation()
-                : target.getLocation().add(0.0, target.getHeight() * 0.55, 0.0);
+                : target.getLocation().add(0.0, target.getHeight() * 0.55, 0.0));
         // Avoid Zapper chain lightning (6.0m radius + hitbox margin) splashing onto protected Blobs!
         final boolean avoidZapperSplash = hasProtectedBlobNear(
                 target.getLocation(), bot, view, instaKill, 6.5);

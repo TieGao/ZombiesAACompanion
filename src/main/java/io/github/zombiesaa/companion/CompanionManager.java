@@ -719,14 +719,17 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
                     }
                 }
             }
+            final String roleTag = handle.isSupportHealer() ? " [奶妈位]"
+                    : (handle.isEconomyYielding() ? " [让利中]" : " [输出位]");
             sender.sendMessage(Component.text("=== Companion #" + handle.slot() + " " + handle.name()
-                    + " [" + handle.tier().id() + "] ===", NamedTextColor.GOLD));
+                    + " [" + handle.tier().id() + "]" + roleTag + " ===", NamedTextColor.GOLD));
             sender.sendMessage(Component.text(" 阶段: " + handle.stage()
                     + " | 动作: " + handle.lastAction()
                     + " | 指令: " + order, NamedTextColor.YELLOW));
             sender.sendMessage(Component.text(" 坐标: " + pos + " | HP: " + hp
                     + " | 金币: " + gold + " | 护甲: " + armor, NamedTextColor.GRAY));
             sender.sendMessage(Component.text(" 武器: " + (guns.length() == 0 ? "none" : guns)
+                    + " | 开箱意愿: " + handle.chestDesire() + "/100"
                     + " | 记忆道具: " + handle.rememberedPowerUps().size()
                     + " | 见过狂潮: " + handle.sawShoppingSpree(), NamedTextColor.GRAY));
         }
