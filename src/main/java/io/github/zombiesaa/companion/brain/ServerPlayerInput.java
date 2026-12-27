@@ -20,7 +20,7 @@ import java.util.UUID;
  * impulse, real AABB collision + 0.6-block step-up, and limb walk animation)
  * instead of per-tick {@code player.teleport(...)} stepping or flight.
  */
-final class ServerPlayerInput {
+public final class ServerPlayerInput {
     private static final double GRAVITY = 0.08;
     private static final double VERTICAL_DRAG = 0.98;
     private static final double JUMP_VELOCITY = 0.42;
@@ -338,7 +338,7 @@ final class ServerPlayerInput {
      * Forces immediate NMS equipment-change broadcast (armor slots + main/off hand)
      * so nearby players see newly purchased armor or weapons on the exact same tick.
      */
-    static void syncEquipment(final Player player) {
+    public static void syncEquipment(final Player player) {
         if (player == null || !player.isOnline()) {
             return;
         }

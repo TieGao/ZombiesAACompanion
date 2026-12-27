@@ -14,11 +14,17 @@ import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * Weapon priority ranking, gun-swap selection, ammo refill checks, Lucky Chest
  * reward evaluation, and progression slot helpers for {@link CompanionBrain}.
  */
 final class CompanionWeaponInventory {
+    record ReadyGun(int slot, WeaponType weapon, int sortScore) {
+    }
+
     private CompanionWeaponInventory() {
     }
 
@@ -46,7 +52,7 @@ final class CompanionWeaponInventory {
                 continue;
             }
             final WeaponState state = gp.getWeapon(weapon);
-            if (state != null && state.getReserveAmmo() < weapon.getReserveAmmo() * 0.85) {
+            if (state != null && totalAmmoRatio(weapon, state) < 0.90) {
                 return true;
             }
         }
@@ -380,6 +386,59 @@ final class CompanionWeaponInventory {
             return bestFallback;
         }
         return null;
+    }
+
+    /**
+     * Collects ALL currently ready firearms (off cooldown, not reloading, magazine > 0)
+     * ordered for same-tick {@code Atomic1Tick} multi-gun counter-bursts:
+     * fastest-firing first during an emergency ignited Charged Creeper push,
+     * otherwise descending {@link #weaponPriorityRank} (Zapper > Rainbow > Gold Digger > DBSG).
+     */
+    static List<ReadyGun> readyFirearmsForAtomicBurst(final CompanionActions actions,
+                                                      final CompanionHandle handle,
+                                                      final Player bot, final GamePlayer gp,
+                                                      final boolean emergencyCreeper,
+                                                      final long now) {
+        final List<ReadyGun> ready = new ArrayList<>(3);
+        if (!handle.has(CompanionAbility.WEAPON_SWITCH)) {
+            final int heldSlot = bot.getInventory().getHeldItemSlot();
+            final WeaponType held = actions.weaponOf(bot.getInventory().getItem(heldSlot));
+            if (held != null && held.isFirearm()) {
+                final WeaponState st = gp.getWeapon(held);
+                if (st != null && !st.isReloading(now) && st.getAmmoInMagazine() > 0
+                        && now >= st.getNextFireAtMillis()) {
+                    ready.add(new ReadyGun(heldSlot, held, weaponPriorityRank(held)));
+                }
+            }
+            return ready;
+        }
+        for (int slot = 0; slot < 9; slot++) {
+            final WeaponType type = actions.weaponOf(bot.getInventory().getItem(slot));
+            if (type == null || !type.isFirearm()) {
+                continue;
+            }
+            final WeaponState state = gp.getWeapon(type);
+            if (state == null || state.isReloading(now) || state.getAmmoInMagazine() <= 0
+                    || now < state.getNextFireAtMillis()) {
+                continue;
+            }
+            final int score = emergencyCreeper ? fastFireRank(type) : weaponPriorityRank(type);
+            ready.add(new ReadyGun(slot, type, score));
+        }
+        ready.sort((a, b) -> Integer.compare(b.sortScore(), a.sortScore()));
+        return ready;
+    }
+
+    private static int fastFireRank(final WeaponType type) {
+        return switch (type.getFamily()) {
+            case RAINBOW_RIFLE -> 120 + type.getUpgradeLevel();
+            case RIFLE -> 100 + type.getUpgradeLevel();
+            case GOLD_DIGGER -> 90 + type.getUpgradeLevel();
+            case ZAPPER -> 80 + type.getUpgradeLevel();
+            case DOUBLE_BARREL_SHOTGUN -> 60 + type.getUpgradeLevel();
+            case SHOTGUN -> 50 + type.getUpgradeLevel();
+            default -> 30 + type.getUpgradeLevel();
+        };
     }
 
     static int findWeaponSlot(final CompanionActions actions, final Player bot, final WeaponType wanted) {

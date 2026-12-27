@@ -58,6 +58,7 @@ public final class CompanionHandle {
     private String lastAnnouncedStage = "";
     private long lastAnnounceAtMillis;
     private int lastLateRefillRound = -1;
+    private long giantPeekUntilMillis;
     private Location committedHuntGoal;
     private UUID committedHuntTargetId;
     private long huntCommitUntilMillis;
@@ -412,6 +413,14 @@ public final class CompanionHandle {
 
     public void setLastLateRefillRound(final int round) {
         this.lastLateRefillRound = round;
+    }
+
+    public long giantPeekUntilMillis() {
+        return giantPeekUntilMillis;
+    }
+
+    public void setGiantPeekUntilMillis(final long giantPeekUntilMillis) {
+        this.giantPeekUntilMillis = giantPeekUntilMillis;
     }
 
     public Location committedHuntGoal() {

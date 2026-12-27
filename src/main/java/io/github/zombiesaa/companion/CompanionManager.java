@@ -10,6 +10,7 @@ import io.github.zombiesaa.api.ZombiesAAApi;
 import io.github.zombiesaa.companion.brain.CompanionBrain;
 import io.github.zombiesaa.companion.brain.CompanionNavigator;
 import io.github.zombiesaa.companion.container.CompanionContainer;
+import io.github.zombiesaa.companion.menu.CompanionDebugGui;
 import io.github.zombiesaa.companion.menu.CompanionMenu;
 import io.github.zombiesaa.companion.model.AbilityOverride;
 import io.github.zombiesaa.companion.model.CompanionAbility;
@@ -52,6 +53,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
     private final Map<Integer, CompanionHandle> active = new LinkedHashMap<>();
     private CompanionSettings settings;
     private CompanionMenu menu;
+    private CompanionDebugGui debugGui;
     private UUID currentSessionId;
     private UUID currentOwnerId;
 
@@ -66,6 +68,14 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
 
     public void setMenu(final CompanionMenu menu) {
         this.menu = menu;
+    }
+
+    public void setDebugGui(final CompanionDebugGui debugGui) {
+        this.debugGui = debugGui;
+    }
+
+    public ZombiesAACompanionPlugin plugin() {
+        return plugin;
     }
 
     public CompanionSettings settings() {
@@ -634,6 +644,13 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
                         enabled ? "AI stage progress announcements: ON." : "AI stage progress announcements: OFF.",
                         enabled ? "AI 阶段进度播报：已开启。" : "AI 阶段进度播报：已关闭。");
             }
+            case "gui" -> {
+                if (debugGui == null) {
+                    reply(sender, "Companion Debug GUI is not ready.", "陪玩调试面板尚未就绪。");
+                    return true;
+                }
+                debugGui.open(sender, args.length > offset + 1 ? args[offset + 1] : null);
+            }
             case "shop" -> {
                 final int slot = args.length > offset + 1 ? parseSlot(args[offset + 1]) : -1;
                 final String what = args.length > offset + 2
@@ -763,8 +780,11 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
     public List<String> tabComplete(final CommandSender sender, final String[] args) {
         final int offset = args.length > 0 && args[0].equalsIgnoreCase("companion") ? 1 : 0;
         if (args.length == offset + 1) {
-            return filter(List.of("status", "debug", "toggle", "enable", "disable", "tier", "ability", "reset",
+            return filter(List.of("status", "debug", "gui", "toggle", "enable", "disable", "tier", "ability", "reset",
                     "summon", "dismiss", "reload"), args[offset]);
+        }
+        if (args.length == offset + 2 && args[offset].equalsIgnoreCase("gui") && debugGui != null) {
+            return debugGui.tabCompleteTargets(args[offset + 1]);
         }
         if (args.length == offset + 2 && List.of("debug", "enable", "disable", "tier", "ability", "reset",
                 "summon", "dismiss").contains(args[offset].toLowerCase(Locale.ROOT))) {

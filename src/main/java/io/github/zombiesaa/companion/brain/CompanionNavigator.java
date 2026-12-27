@@ -173,6 +173,22 @@ public final class CompanionNavigator {
         return onSprintJumpRoute && (!player.isOnGround() || player.isSprinting());
     }
 
+    /** True whenever the bot is actively following a path, intent, or dodge vector (should look where it runs). */
+    public boolean isActivelyMoving(final Player player) {
+        if (player == null || !player.isOnline()) {
+            return false;
+        }
+        final UUID id = player.getUniqueId();
+        if (paths.containsKey(id) || intents.containsKey(id) || dodges.containsKey(id)) {
+            return true;
+        }
+        if (player.isSprinting()) {
+            return true;
+        }
+        final Vector v = player.getVelocity();
+        return (v.getX() * v.getX() + v.getZ() * v.getZ()) > 0.0025;
+    }
+
     /** Suppresses movement yaw override briefly while the bot is actively aiming at a zombie. */
     public void lockAimBriefly(final Player player, final long durationMillis) {
         if (player != null) {

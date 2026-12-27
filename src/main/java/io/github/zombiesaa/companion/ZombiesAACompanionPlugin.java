@@ -5,6 +5,7 @@ import io.github.zombiesaa.bootstrap.ZombiesAAPlugin;
 import io.github.zombiesaa.companion.container.BetterStressBotsContainer;
 import io.github.zombiesaa.companion.container.CompanionContainer;
 import io.github.zombiesaa.companion.container.NoopContainer;
+import io.github.zombiesaa.companion.menu.CompanionDebugGui;
 import io.github.zombiesaa.companion.menu.CompanionMenu;
 import io.github.zombiesaa.companion.model.CompanionSettings;
 import org.bukkit.command.PluginCommand;
@@ -19,6 +20,7 @@ public final class ZombiesAACompanionPlugin extends JavaPlugin {
     private CompanionSettings settings;
     private CompanionManager manager;
     private CompanionMenu menu;
+    private CompanionDebugGui debugGui;
 
     @Override
     public void onEnable() {
@@ -46,11 +48,14 @@ public final class ZombiesAACompanionPlugin extends JavaPlugin {
         }
         manager = new CompanionManager(this, api, container, settings);
         menu = new CompanionMenu(manager);
+        debugGui = new CompanionDebugGui(manager, zombiesAA);
         manager.setMenu(menu);
+        manager.setDebugGui(debugGui);
         api.registerCompanionProvider(manager);
         api.registerCompanionMenu(menu);
         api.registerCompanionCommand(manager);
         getServer().getPluginManager().registerEvents(menu, this);
+        getServer().getPluginManager().registerEvents(debugGui, this);
         getServer().getPluginManager().registerEvents(manager, this);
         getServer().getScheduler().runTaskTimer(this, manager::tick, 1L, 1L);
 
@@ -58,6 +63,12 @@ public final class ZombiesAACompanionPlugin extends JavaPlugin {
         if (command != null) {
             command.setExecutor((sender, cmd, label, args) -> manager.handleCommand(sender, args));
             command.setTabCompleter((sender, cmd, alias, args) -> manager.tabComplete(sender, args));
+        }
+        final PluginCommand zcgui = getCommand("zcgui");
+        if (zcgui != null) {
+            zcgui.setExecutor((sender, cmd, label, args) -> debugGui.open(sender, args.length > 0 ? args[0] : null));
+            zcgui.setTabCompleter((sender, cmd, alias, args) -> args.length == 1
+                    ? debugGui.tabCompleteTargets(args[0]) : java.util.List.of());
         }
         getLogger().info("ZombiesAACompanion enabled; container=" + container.id()
                 + " available=" + container.isAvailable());
