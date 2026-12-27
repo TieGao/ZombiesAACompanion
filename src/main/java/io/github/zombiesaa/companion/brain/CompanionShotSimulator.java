@@ -60,7 +60,7 @@ final class CompanionShotSimulator {
         Location from = eye.clone();
         double travelled = 0.0;
         int guard = 0;
-        while (guard++ < 24) {
+        while (guard++ < 64) {
             final double remaining = maxRange - travelled;
             if (remaining <= 0.05) {
                 return Double.POSITIVE_INFINITY;
@@ -71,20 +71,55 @@ final class CompanionShotSimulator {
                 return Double.POSITIVE_INFINITY;
             }
             final Block block = hit.getHitBlock();
-            final double dist = hit.getHitPosition().distance(eye.toVector());
-            if (!ignoresBullet(block.getType())) {
-                if (dist <= BLOCK_MIN_DISTANCE) {
-                    // Blocks closer than 0.3m from eye do not truncate bullets in WeaponFxService
-                    from = hit.getHitPosition().toLocation(world).add(unitDir.clone().multiply(IGNORED_STEP));
-                    travelled = from.toVector().distance(eye.toVector());
-                    continue;
-                }
+            final Vector hitPos = hit.getHitPosition();
+            final double dist = hitPos.distance(eye.toVector());
+            if (!ignoresBullet(block.getType()) && dist > BLOCK_MIN_DISTANCE) {
                 return dist;
             }
-            from = hit.getHitPosition().toLocation(world).add(unitDir.clone().multiply(IGNORED_STEP));
-            travelled = from.toVector().distance(eye.toVector());
+            // Jump cleanly to the far exit face of the ignored voxel (stairs/slabs/planks/iron bars)
+            // so we NEVER burn loop iterations stepping 0.02 inside a single non-occluding block and
+            // miss the solid occluding block sitting directly behind it!
+            final double exitStep = voxelExitStep(hitPos, unitDir, block.getX(), block.getY(), block.getZ());
+            final Vector nextPos = hitPos.clone().add(unitDir.clone().multiply(exitStep));
+            final double nextTravelled = nextPos.distance(eye.toVector());
+            if (nextTravelled <= travelled + 1.0e-4) {
+                from = from.clone().add(unitDir.clone().multiply(IGNORED_STEP));
+                travelled = from.toVector().distance(eye.toVector());
+            } else {
+                from = nextPos.toLocation(world);
+                travelled = nextTravelled;
+            }
         }
-        return Double.POSITIVE_INFINITY;
+        // Conservative fallback if a degenerate grazing ray ever exhausts iterations: treat as blocked
+        return travelled;
+    }
+
+    /** Exact distance along {@code unitDir} from {@code pos} to exit voxel {@code (bx, by, bz)} + 0.005 margin. */
+    private static double voxelExitStep(final Vector pos, final Vector unitDir,
+                                        final int bx, final int by, final int bz) {
+        double tExit = Double.POSITIVE_INFINITY;
+        final double dx = unitDir.getX();
+        if (dx > 1.0e-9) {
+            tExit = Math.min(tExit, (bx + 1.0 - pos.getX()) / dx);
+        } else if (dx < -1.0e-9) {
+            tExit = Math.min(tExit, (bx - pos.getX()) / dx);
+        }
+        final double dy = unitDir.getY();
+        if (dy > 1.0e-9) {
+            tExit = Math.min(tExit, (by + 1.0 - pos.getY()) / dy);
+        } else if (dy < -1.0e-9) {
+            tExit = Math.min(tExit, (by - pos.getY()) / dy);
+        }
+        final double dz = unitDir.getZ();
+        if (dz > 1.0e-9) {
+            tExit = Math.min(tExit, (bz + 1.0 - pos.getZ()) / dz);
+        } else if (dz < -1.0e-9) {
+            tExit = Math.min(tExit, (bz - pos.getZ()) / dz);
+        }
+        if (!Double.isFinite(tExit) || tExit < 0.0) {
+            return IGNORED_STEP;
+        }
+        return Math.max(IGNORED_STEP, Math.min(1.75, tExit + 0.005));
     }
 
     /**
