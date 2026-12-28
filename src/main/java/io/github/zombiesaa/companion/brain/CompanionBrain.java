@@ -2617,7 +2617,7 @@ public final class CompanionBrain {
             }
             return;
         }
-        if (equipped != SkillType.LIGHTNING_ROD || holdFireForSaveOne) {
+        if (equipped != SkillType.LIGHTNING_ROD || holdFireForSaveOne || navigator.isSprintJumping(bot)) {
             return;
         }
 

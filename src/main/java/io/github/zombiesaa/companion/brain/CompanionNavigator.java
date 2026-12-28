@@ -117,7 +117,7 @@ public final class CompanionNavigator {
         this.dangerZones = dangerZones == null ? List.of() : dangerZones;
     }
 
-    /** Returns true if walls/doors block at least 10 of 16 compass escape directions. */
+    /** Returns true if walls/doors block at least half of compass escape directions (wall-pinned or cornered). */
     public boolean isCornered(final Player player) {
         if (player == null || player.getWorld() == null) {
             return false;
@@ -125,11 +125,12 @@ public final class CompanionNavigator {
         int open = 0;
         for (int i = 0; i < 16; i++) {
             final double angle = (Math.PI * 2.0 * i) / 16.0;
-            if (directionClearance(player, Math.cos(angle), Math.sin(angle)) > 0.0) {
+            if (directionClearance(player, Math.cos(angle), Math.sin(angle)) > 0.0
+                    && deepOpenClearance(player, Math.cos(angle), Math.sin(angle)) >= 0.30) {
                 open++;
             }
         }
-        return open <= 6;
+        return open <= 8;
     }
 
     public void prepare(final Player player) {
@@ -196,6 +197,13 @@ public final class CompanionNavigator {
         }
     }
 
+    /** Clears any lingering aim lock so urgent sprinting looks cleanly forward immediately. */
+    public void clearAimLock(final Player player) {
+        if (player != null) {
+            aimLockedUntil.remove(player.getUniqueId());
+        }
+    }
+
     public void moveToward(final Player player, final Location target, final double stopDistance,
                            final double speed) {
         moveToward(player, target, stopDistance, speed, Math.max(1, (int) Math.floor(stopDistance)));
@@ -252,6 +260,7 @@ public final class CompanionNavigator {
     /** Urgent forward sprint-jump pathing (R40+ booth entry / pre-round refill & return): never detours for danger zones. */
     public void moveTowardUrgent(final Player player, final Location target, final double stopDistance,
                                  final double speed, final int goalRange) {
+        clearAimLock(player);
         moveToward(player, target, stopDistance, speed, goalRange, true, true);
     }
 
@@ -459,10 +468,19 @@ public final class CompanionNavigator {
             }
         }
 
-        // Cornered / alcove breakout: if walls block >= 10 of 16 directions,
-        // stop backing deeper into the corner and sprint decisively through the
-        // widest open flank into open ground!
-        final boolean cornered = openDirections <= 6 && openDirections > 0;
+        // Cornered / wall-pinned / surrounded breakout:
+        // Trigger when walls/dead-ends leave <= 8 deep-open directions with a close threat (<= 3.8m),
+        // OR when surrounded from multiple angles with a close threat (<= 3.2m)!
+        int deepOpenDirs = 0;
+        for (int i = 0; i < 16; i++) {
+            if (clearances[i] > 0.0 && deepClearances[i] >= 0.30) {
+                deepOpenDirs++;
+            }
+        }
+        final boolean cornered = openDirections > 0
+                && ((deepOpenDirs <= 8 && nearest <= 3.8)
+                || (openDirections <= 6)
+                || (surrounded && nearest <= 3.2));
         if (cornered) {
             double bestBreakScore = Double.NEGATIVE_INFINITY;
             double bestBreakAngle = Double.NaN;
@@ -514,7 +532,13 @@ public final class CompanionNavigator {
                 if (escapeTarget != null) {
                     lastMoveAngles.put(id, bestBreakAngle);
                     dodges.put(id, new DodgeState(escapeTarget.clone(), now + 850L));
-                    moveTowardSprintJump(player, escapeTarget, 1.0, Math.min(0.28, speed * 1.06), 1);
+                    // Clear aim lock so the bot immediately faces the escape flank and sprint-jumps out!
+                    clearAimLock(player);
+                    if (deepOpenDirs <= 6 || nearest <= 2.4) {
+                        moveTowardUrgent(player, escapeTarget, 1.0, Math.min(0.285, speed * 1.08), 1);
+                    } else {
+                        moveTowardSprintJump(player, escapeTarget, 1.0, Math.min(0.285, speed * 1.06), 1);
+                    }
                     return true;
                 }
             }
@@ -824,6 +848,7 @@ public final class CompanionNavigator {
         final Location current = player.getLocation();
 
         // Advance through already-reached waypoints
+        final boolean airborne = !player.isOnGround();
         while (state.index < state.steps.size()) {
             final PathStep step = state.steps.get(state.index);
             final boolean isLast = state.index == state.steps.size() - 1;
@@ -831,9 +856,15 @@ public final class CompanionNavigator {
             final double dz = (step.z() + 0.5) - current.getZ();
             final double dy = Math.abs(step.surfaceY() - current.getY());
             final double horizDistSq = dx * dx + dz * dz;
-            final double reach = isLast ? Math.max(0.25, state.stopDistance) : 0.48;
+            final double reach = isLast ? Math.max(0.25, state.stopDistance) : (airborne ? 0.85 : 0.55);
+            // Vanilla sprint-jump apex is +1.252 blocks above surfaceY: allow up to 1.55m vertical
+            // clearance on flat intermediate waypoints so midair jumps NEVER miss a waypoint and
+            // whip the bot's head 180° backward!
+            final double maxDy = (!isLast && airborne
+                    && (step.moveType() == MoveType.TRAVERSE || step.moveType() == MoveType.DIAGONAL))
+                    ? 1.55 : 0.85;
 
-            if (horizDistSq <= reach * reach && dy <= 0.85) {
+            if (horizDistSq <= reach * reach && dy <= maxDy) {
                 if (isLast) {
                     paths.remove(id);
                     reservedByBot.remove(id);
@@ -845,14 +876,15 @@ public final class CompanionNavigator {
                 continue;
             }
 
-            // Lookahead skip: if a flat TRAVERSE/DIAGONAL step was slightly overshot
-            // and the next step is already closer, skip ahead smoothly
+            // Lookahead skip: if a flat TRAVERSE/DIAGONAL step was overshot (including mid-sprint-jump!)
+            // and the next step on the same floor is already closer, skip ahead smoothly without looking back
             if (!isLast && step.moveType() != MoveType.ASCEND && step.moveType() != MoveType.PARKOUR) {
                 final PathStep next = state.steps.get(state.index + 1);
-                if (Math.abs(next.surfaceY() - current.getY()) <= 0.5) {
+                if (Math.abs(next.surfaceY() - step.surfaceY()) <= 0.5 && dy <= 1.55) {
                     final double ndx = (next.x() + 0.5) - current.getX();
                     final double ndz = (next.z() + 0.5) - current.getZ();
-                    if (ndx * ndx + ndz * ndz < horizDistSq && horizDistSq < 1.2) {
+                    final double maxOvershootSq = airborne ? 3.2 : 1.6;
+                    if (ndx * ndx + ndz * ndz < horizDistSq && horizDistSq < maxOvershootSq) {
                         state.index++;
                         updateReservations(id, state.steps, state.index);
                         continue;
