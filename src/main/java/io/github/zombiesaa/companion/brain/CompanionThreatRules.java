@@ -341,11 +341,18 @@ final class CompanionThreatRules {
         if (round >= 40 || round == 25 || round == 35 || round == 56 || round == 57) {
             return false;
         }
-        // R1-R39: as soon as any Giant is live on the map, suspend Blob protection so Zapper
-        // chain lightning & gunfire prioritize melting the Giant without being blocked by Blobs!
+        // R1-R39: if any Giant is live OR Zombie Wolves are threatening the bot, suspend Blob
+        // protection so Zapper chain lightning & gunfire prioritize survival immediately!
         if (view != null) {
+            int wolfCount = 0;
             for (final LivingEntity other : view.liveZombies()) {
-                if (other != null && other.isValid() && !other.isDead() && isGiant(other)) {
+                if (other == null || !other.isValid() || other.isDead()) {
+                    continue;
+                }
+                if (isGiant(other)) {
+                    return false;
+                }
+                if (other.getType() == EntityType.WOLF && ++wolfCount >= 2) {
                     return false;
                 }
             }

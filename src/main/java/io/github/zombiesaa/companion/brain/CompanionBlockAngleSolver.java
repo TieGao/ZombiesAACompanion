@@ -266,6 +266,13 @@ final class CompanionBlockAngleSolver {
                 continue;
             }
 
+            // Late-game X1 Zombie Wolves: fast, high burst melee
+            if (mob.getType() == EntityType.WOLF && view.round() >= 60) {
+                final double w = dist <= 4.0 ? 185.0 : (dist <= 6.5 ? 95.0 : 45.0);
+                addThreat(angles, weights, angle, w, dist);
+                continue;
+            }
+
             // Regular melee / ranged hostiles
             final double edgeDist = CompanionThreatRules.edgeDistance(bot, mob);
             final double w = edgeDist <= 3.4 ? 65.0 : (edgeDist <= 6.0 ? 35.0 : 18.0);

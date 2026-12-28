@@ -1117,22 +1117,30 @@ public final class CompanionBrain {
         if (view == null || view.remainingZombies() <= 0 || view.liveZombies().isEmpty()) {
             return false;
         }
-        boolean lastWaveSettled10s = allRemainingSpawnedSinceMillis > 0L
-                && (now - allRemainingSpawnedSinceMillis) >= 10_000L;
-        if (!lastWaveSettled10s && view.map() != null && view.session() != null && roundStartedAtMillis > 0L) {
+        boolean lastWaveSettled = allRemainingSpawnedSinceMillis > 0L
+                && (now - allRemainingSpawnedSinceMillis) >= 6_000L;
+        if (!lastWaveSettled && view.map() != null && view.session() != null && roundStartedAtMillis > 0L) {
             final RoundDefinition roundDef = view.map()
                     .round(view.round(), view.session().getDifficulty()).orElse(null);
             if (roundDef != null && !roundDef.waves().isEmpty()) {
                 final long lastWaveAtMs = roundDef.waves().get(roundDef.waves().size() - 1).atSeconds() * 1_000L;
-                // Wait 10s after the final wave's spawn timestamp (exact AiPlan 10s rule!)
-                lastWaveSettled10s = (now - roundStartedAtMillis) >= (lastWaveAtMs + 10_000L);
+                // Wait 6s after the final wave's spawn timestamp before stepping out for safe cleanup
+                lastWaveSettled = (now - roundStartedAtMillis) >= (lastWaveAtMs + 6_000L);
             }
         }
-        if (!lastWaveSettled10s) {
+        if (!lastWaveSettled) {
             return false;
         }
+        // On late X1 Zombie Wolf rounds (R61/71/81/91), do NOT step out of the booth while a wolf pack
+        // is still alive (fast wolves deal heavy burst damage in the open!).
+        if (view.round() >= 60 && view.round() % 10 == 1) {
+            for (final LivingEntity mob : view.liveZombies()) {
+                if (mob != null && mob.isValid() && !mob.isDead() && mob.getType() == EntityType.WOLF) {
+                    return false;
+                }
+            }
+        }
         // Exact AiPlan condition: zero of the 6 high-threat mobs on the map & no active 9s Giant warning.
-        // No arbitrary mob-count or Slime/MagmaCube veto (otherwise R41 Ghasts or R61 Slimes stall forever!).
         return !hasAnyLateHighThreatOnMap(view) && !isGiantWarningActive(view, view.round(), now);
     }
 
@@ -2071,6 +2079,8 @@ public final class CompanionBrain {
                 score = isPaperOldOne(mob) ? 50.0 : 2200.0;
             } else if (isGiant(mob) || isMiniSpaceBlaster(mob)) {
                 score = 1600.0;
+            } else if (mob.getType() == EntityType.WOLF && view.round() >= 60) {
+                score = 1350.0; // Late X1 Zombie Wolf packs deal heavy burst damage
             } else if (isMoltenZombie(mob) || isFireLord(mob)) {
                 score = 1300.0;
             } else if (mob.getType() == EntityType.IRON_GOLEM) {
