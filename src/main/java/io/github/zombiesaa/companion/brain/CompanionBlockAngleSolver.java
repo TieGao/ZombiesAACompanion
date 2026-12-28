@@ -198,6 +198,14 @@ final class CompanionBlockAngleSolver {
 
             // T1 Melee: Giants
             if (CompanionThreatRules.isGiant(mob)) {
+                // If the bot is perched on the y=73 booth and this Giant is already trapped in the
+                // south-east corner (16.78, 19.09), it cannot melee players on the ledge — do NOT
+                // raise sword-block staring at it!
+                final boolean botOnBooth = py >= 72.75 && px >= 13.6 && px <= 16.5 && pz >= 12.0 && pz <= 17.0;
+                final boolean giantTrappedCorner = Math.hypot(mLoc.getX() - 16.78, mLoc.getZ() - 19.09) <= 3.2;
+                if (botOnBooth && giantTrappedCorner) {
+                    continue;
+                }
                 final double horizDist = Math.hypot(dx, dz);
                 if (horizDist <= 8.0) {
                     final double w = horizDist <= 4.6 ? 390.0 : (horizDist <= 6.0 ? 200.0 : 100.0);

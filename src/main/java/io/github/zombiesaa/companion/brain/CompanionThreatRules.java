@@ -341,6 +341,15 @@ final class CompanionThreatRules {
         if (round >= 40 || round == 25 || round == 35 || round == 56 || round == 57) {
             return false;
         }
+        // R1-R39: as soon as any Giant is live on the map, suspend Blob protection so Zapper
+        // chain lightning & gunfire prioritize melting the Giant without being blocked by Blobs!
+        if (view != null) {
+            for (final LivingEntity other : view.liveZombies()) {
+                if (other != null && other.isValid() && !other.isDead() && isGiant(other)) {
+                    return false;
+                }
+            }
+        }
         final double maxHp = mob.getMaxHealth();
         if (apiSize >= 12 || maxHp >= 260.0) {
             return false; // Mega Blob / Mega Magma king
