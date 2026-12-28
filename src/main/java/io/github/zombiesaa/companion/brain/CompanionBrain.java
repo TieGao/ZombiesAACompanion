@@ -1830,9 +1830,9 @@ public final class CompanionBrain {
         final boolean slidingInBooth = !daBombRound && Math.abs(pos.getZ() - targetSpot.getZ()) > 0.35;
         final boolean onlyGiantsOrGhasts = isOnlyGiantsOrGhastsAround(view, boothCenterRef);
 
-        // Select unobstructed booth target BEFORE deciding Shift+D Giant peek
-        final LivingEntity boothMob = selectBoothTarget(bot, view, instaKill);
-        final LivingEntity shootTarget = boothMob != null ? boothMob : visibleTarget;
+        // Select unobstructed booth target strictly within the booth's real player visual FOV
+        // (no full-map ESP wallhack!) BEFORE deciding Shift+D Giant peek
+        final LivingEntity shootTarget = selectBoothTarget(bot, view, instaKill, giantDps);
 
         // Safe Shift+D Giant lean-out with hysteresis:
         // If we are in Giant DPS spot with ZERO ground threats around and the Giant is occluded
@@ -1975,7 +1975,7 @@ public final class CompanionBrain {
                 break;
             }
             if (curTarget == null || !curTarget.isValid() || curTarget.isDead()) {
-                curTarget = selectBoothTarget(bot, view, false);
+                curTarget = selectBoothTarget(bot, view, false, false);
                 if (curTarget == null) {
                     break;
                 }
@@ -2025,13 +2025,18 @@ public final class CompanionBrain {
     }
 
     /**
-     * Picks the highest-priority visible hostile from the booth (360° scan over the counter),
-     * matching Meteor {@code AutoBlock.computeGunShot} priority weights:
-     * World Ender (5000) > Emergency Ignited Creeper (4500) > Dangerous Old One (2200) >
-     * Giant / Mini Space Blaster (1600) > Molten / Fire Lord (1300) > Normal (200) >
-     * Paper Old One (50) > Iron Golem (1).
+     * Picks the highest-priority visible hostile from the booth, strictly constrained to the
+     * measured real-player visual FOV from (15.137, 73.0, 15.700) (or Giant DPS north corner)
+     * so the AI never uses full-map ESP to lock onto mobs outside its real sightlines.
      */
     private LivingEntity selectBoothTarget(final Player bot, final GameView view, final boolean instaKill) {
+        return selectBoothTarget(bot, view, instaKill, false);
+    }
+
+    private LivingEntity selectBoothTarget(final Player bot, final GameView view,
+                                           final boolean instaKill, final boolean giantDps) {
+        final boolean onBooth = isOnBoothPlatform(bot.getLocation(), 72.75);
+        final boolean sneaking = bot.isSneaking();
         LivingEntity best = null;
         double bestScore = Double.NEGATIVE_INFINITY;
         for (final LivingEntity mob : view.liveZombies()) {
@@ -2050,6 +2055,9 @@ public final class CompanionBrain {
                     bot, mob, 32.0, 0.35, true);
             if (aimPoint == null) {
                 continue;
+            }
+            if (onBooth && !isWithinBoothVisualFov(bot, aimPoint, giantDps, sneaking)) {
+                continue; // Outside real player booth sightlines -> no ESP target lock!
             }
             if (isShotBlockedByProtectedBlob(bot, aimPoint, mob, view, instaKill, 1.2)) {
                 continue;
@@ -2078,6 +2086,70 @@ public final class CompanionBrain {
             }
         }
         return best;
+    }
+
+    /**
+     * Measured real-player visual FOV envelope from the Park Entrance booth (15.137, 73.0, 15.700):
+     * <ul>
+     *   <li>Yaw arc (Safe Corner): {@code [24.6°, 171.6°]} (blind behind the +X back wall!).</li>
+     *   <li>Downward pitch limit: {@code 81.6°} standing / {@code 80.0°} sneaking.</li>
+     *   <li>Upward pitch ceiling (awning/fence-gate profile):
+     *       {@code 24.6°..59.4°} -> {@code -44.0°/-50.4°} (gap above gate) down to {@code 14.1°/6.5°};
+     *       {@code 59.4°..164.7°} -> {@code 14.1°/6.5°} to {@code 4.2°/1.8°};
+     *       {@code 164.7°..171.6°} -> {@code 4.2°/1.8°} to {@code -10.1°/-12.6°}.</li>
+     *   <li>Giant DPS north corner ({@code z ≈ 13.30}): allows South-facing {@code [-15°, 171.6°]}
+     *       with upward pitch down to {@code -30°} through the fence gate &amp; iron bars.</li>
+     * </ul>
+     */
+    private static boolean isWithinBoothVisualFov(final Player bot, final Location aimPoint,
+                                                  final boolean giantDps, final boolean sneaking) {
+        final Location eye = bot.getEyeLocation();
+        final Vector diff = aimPoint.toVector().subtract(eye.toVector());
+        if (diff.lengthSquared() < 0.04) {
+            return true;
+        }
+        final Location dirLoc = eye.clone();
+        dirLoc.setDirection(diff);
+        float yaw = dirLoc.getYaw();
+        while (yaw > 180.0f) yaw -= 360.0f;
+        while (yaw < -180.0f) yaw += 360.0f;
+        final float pitch = dirLoc.getPitch();
+
+        final float maxPitch = sneaking ? 80.0f : 81.6f;
+        if (pitch > maxPitch + 2.0f) {
+            return false;
+        }
+
+        if (giantDps) {
+            // North Giant DPS corner faces South (+Z, yaw ~0°) through the gate & iron bars
+            if (yaw < -18.0f || yaw > 171.6f) {
+                return false;
+            }
+            return pitch >= -32.0f;
+        }
+
+        // Safe Corner (15.137, 73.0, 15.700): strictly [24.6°, 171.6°]
+        if (yaw < 24.6f || yaw > 171.6f) {
+            return false;
+        }
+
+        // Piecewise linear upper pitch boundary (with 3° margin for entity hitbox edges)
+        final float minPitch;
+        if (yaw < 59.4f) {
+            // South-West gap above fence gate: -44.0° (stand) / -50.4° (sneak)
+            minPitch = sneaking ? -50.4f : -44.0f;
+        } else if (yaw <= 164.7f) {
+            final float t = (yaw - 59.4f) / (164.7f - 59.4f);
+            final float startP = sneaking ? 6.5f : 14.1f;
+            final float endP = sneaking ? 1.8f : 4.2f;
+            minPitch = startP + t * (endP - startP);
+        } else {
+            final float t = (yaw - 164.7f) / (171.6f - 164.7f);
+            final float startP = sneaking ? 1.8f : 4.2f;
+            final float endP = sneaking ? -12.6f : -10.1f;
+            minPitch = startP + t * (endP - startP);
+        }
+        return pitch >= (minPitch - 3.0f);
     }
 
     // ------------------------------------------------------------ AiPlan Economy
