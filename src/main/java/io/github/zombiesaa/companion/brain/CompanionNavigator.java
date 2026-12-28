@@ -949,7 +949,8 @@ public final class CompanionNavigator {
         final double desiredVz = dir.getZ() * desiredSpeed;
 
         final boolean aimLocked = isAimLocked(id);
-        final float yaw = smoothYaw(player, dir);
+        final Vector lookDir = computeLookaheadDirection(player, paths.get(id), dir);
+        final float yaw = smoothYaw(player, lookDir);
         final float desiredMoveYaw = (float) Math.toDegrees(Math.atan2(-dir.getX(), dir.getZ()));
         final float activeYaw = aimLocked ? player.getLocation().getYaw() : yaw;
         float yawDiff = desiredMoveYaw - activeYaw;
@@ -1057,9 +1058,9 @@ public final class CompanionNavigator {
         }
         final double ux = dx / len;
         final double uz = dz / len;
-        // Perpendicular unit vector to check both left/right shoulders of the 0.6-wide player AABB
-        final double px = -uz * 0.34;
-        final double pz = ux * 0.34;
+        // Perpendicular unit vector to check both left/right shoulders (0.26 margin prevents false rejections along curbs/slabs)
+        final double px = -uz * 0.26;
+        final double pz = ux * 0.26;
         final int y = a.y();
         for (double d = 0.45; d < len; d += 0.45) {
             final double sx = ax + ux * d;
@@ -1286,6 +1287,40 @@ public final class CompanionNavigator {
             return 0.0;
         }
         return score;
+    }
+
+    /**
+     * Pure-pursuit lookahead heading along the active path (~3.0-4.5 blocks ahead):
+     * eliminates ±45° left-right head wagging when A* steps alternate between
+     * TRAVERSE and DIAGONAL grid cells around curbs/corners!
+     */
+    private Vector computeLookaheadDirection(final Player player, final PathState state, final Vector fallbackDir) {
+        if (state == null || state.steps == null || state.index >= state.steps.size()) {
+            return fallbackDir;
+        }
+        final Location current = player.getLocation();
+        final PathStep curStep = state.steps.get(state.index);
+        PathStep chosen = curStep;
+        final int maxIdx = Math.min(state.steps.size() - 1, state.index + 5);
+        for (int i = state.index + 1; i <= maxIdx; i++) {
+            final PathStep s = state.steps.get(i);
+            if (!isFlatStep(s) || Math.abs(s.y() - curStep.y()) > 1) {
+                break;
+            }
+            chosen = s;
+            final double distSq = Math.pow((s.x() + 0.5) - current.getX(), 2)
+                    + Math.pow((s.z() + 0.5) - current.getZ(), 2);
+            if (distSq >= 3.2 * 3.2) {
+                break;
+            }
+        }
+        final double dx = (chosen.x() + 0.5) - current.getX();
+        final double dz = (chosen.z() + 0.5) - current.getZ();
+        final double len = Math.hypot(dx, dz);
+        if (len < 0.25) {
+            return fallbackDir;
+        }
+        return new Vector(dx / len, 0.0, dz / len);
     }
 
     private float smoothYaw(final Player player, final Vector direction) {

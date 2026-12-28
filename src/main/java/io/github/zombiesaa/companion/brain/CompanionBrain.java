@@ -1786,14 +1786,13 @@ public final class CompanionBrain {
                 return;
             }
             // Precision 2-step climb: ground -> iron trapdoor (14.5, 72.19, 14.5) -> y=73 booth ledge!
+            // Face forward toward the climb target while climbing (never walk backward facing BOOTH_YAW=92°!).
             final Location climbTarget = (bombWave1 || pos.getY() < 72.05)
                     ? new Location(bot.getWorld(), BOOTH_TRAPDOOR_X, BOOTH_TRAPDOOR_Y, BOOTH_TRAPDOOR_Z)
                     : targetSpot;
+            final float climbYaw = yawToward(pos, climbTarget);
             navigator.holdExactSpot(bot, climbTarget, movementSpeed(handle.tier()),
-                    true, false,
-                    daBombRound ? BOMB_TRAPDOOR_YAW : BOOTH_YAW,
-                    daBombRound ? BOMB_TRAPDOOR_PITCH : BOOTH_PITCH,
-                    350L);
+                    true, false, climbYaw, 10.0f, 350L);
             handle.setLastAction(bombWave1 ? "climb bomb trapdoor" : "climb booth");
             return;
         }
