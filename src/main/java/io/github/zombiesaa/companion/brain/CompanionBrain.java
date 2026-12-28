@@ -1689,6 +1689,39 @@ public final class CompanionBrain {
                 && pos.getZ() >= 12.0 && pos.getZ() <= 17.0;
     }
 
+    /**
+     * Picks the safest revive-friendly ground anchor when a companion gets knocked off the booth:
+     * stays right under the booth ledge (13.8, 71.0, 15.2) if teammates are on the booth (within
+     * 3m revive range!), or beside the nearest alive ground teammate, never wandering away.
+     */
+    private static Location fallenBoothTeammateAnchor(final Player bot, final GameView view) {
+        final Location boothBase = new Location(bot.getWorld(), 13.8, 71.0, 15.2);
+        if (view == null) {
+            return boothBase;
+        }
+        Location nearestAlly = null;
+        double bestDistSq = 14.0 * 14.0;
+        for (final GamePlayer member : view.players()) {
+            if (member == null || member.isDowned() || member.isDead()
+                    || member.getUuid().equals(bot.getUniqueId())) {
+                continue;
+            }
+            final Player ally = Bukkit.getPlayer(member.getUuid());
+            if (ally == null || !ally.isOnline() || !ally.getWorld().equals(bot.getWorld())) {
+                continue;
+            }
+            final double dSq = ally.getLocation().distanceSquared(bot.getLocation());
+            if (dSq < bestDistSq) {
+                bestDistSq = dSq;
+                nearestAlly = ally.getLocation();
+            }
+        }
+        if (nearestAlly == null || isOnBoothPlatform(nearestAlly, 72.05)) {
+            return boothBase;
+        }
+        return nearestAlly;
+    }
+
     private void tickGrandmasterBoothDefense(final CompanionHandle handle, final Player bot,
                                              final GamePlayer gp, final GameView view,
                                              final long now, final int round,
@@ -1802,6 +1835,46 @@ public final class CompanionBrain {
 
         final double requiredY = bombWave1 ? 72.05 : 72.75;
         final boolean onBoothLedgeOrTrapdoor = isOnBoothPlatform(pos, 72.05);
+        final boolean combatActive = !preRest && (sawLiveZombieInTrackedRound || !view.liveZombies().isEmpty());
+
+        // Track whether we already made it onto the booth this round; if knocked off onto the ground
+        // during active combat, abandon re-climbing (which almost always fails under late-round mobs),
+        // stay near teammates/booth base for repeat revives, and spam full-auto gunswap!
+        if (isOnBoothPlatform(pos, requiredY)) {
+            handle.setBoothReachedRound(round);
+        } else if (combatActive && handle.boothReachedRound() == round && !onBoothLedgeOrTrapdoor) {
+            handle.setBoothAbandonedRound(round);
+        }
+
+        if (combatActive && handle.boothAbandonedRound() == round && !onBoothLedgeOrTrapdoor) {
+            navigator.clearExactSpot(bot);
+            handle.setGiantPeekUntilMillis(0L);
+            if (now < handle.blockUntilMillis() || bot.isHandRaised() || bot.isBlocking()) {
+                handle.setBlockUntilMillis(0L);
+                actions.clearActiveItem(bot);
+            }
+            actions.setSneaking(bot, passiveReviving);
+            announceStage(handle, bot, gp, view, now, "掉下亭子：原地切枪等救援");
+
+            final Location reviveAnchor = fallenBoothTeammateAnchor(bot, view);
+            if (pos.distance(reviveAnchor) > 3.2) {
+                navigator.moveToward(bot, reviveAnchor, 1.8, movementSpeed(handle.tier()), 0);
+            } else {
+                navigator.brake(bot);
+            }
+
+            final LivingEntity groundTarget = selectBoothTarget(bot, view, instaKill, false);
+            final LivingEntity shootMob = groundTarget != null ? groundTarget : visibleTarget;
+            int shotsFired = 0;
+            if (shootMob != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
+                shotsFired = fireBoothAtomicBurst(handle, bot, gp, view, shootMob, now);
+            }
+            handle.setLastAction(shotsFired > 0
+                    ? "fallen gunswap(" + shotsFired + ")"
+                    : "fallen hold near ally");
+            return;
+        }
+
         if (!isOnBoothPlatform(pos, requiredY)) {
             // Pure uninterrupted full-speed sprint-jump straight into the booth:
             // NEVER turn head back to shoot (aimAndShoot kills forward sprint-jump!) and drop any block/sneak!

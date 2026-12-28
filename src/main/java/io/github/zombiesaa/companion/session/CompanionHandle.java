@@ -58,6 +58,8 @@ public final class CompanionHandle {
     private String lastAnnouncedStage = "";
     private long lastAnnounceAtMillis;
     private int lastLateRefillRound = -1;
+    private int boothReachedRound = -1;
+    private int boothAbandonedRound = -1;
     private long giantPeekUntilMillis;
     private Location committedHuntGoal;
     private UUID committedHuntTargetId;
@@ -413,6 +415,22 @@ public final class CompanionHandle {
 
     public void setLastLateRefillRound(final int round) {
         this.lastLateRefillRound = round;
+    }
+
+    public int boothReachedRound() {
+        return boothReachedRound;
+    }
+
+    public void setBoothReachedRound(final int round) {
+        this.boothReachedRound = round;
+    }
+
+    public int boothAbandonedRound() {
+        return boothAbandonedRound;
+    }
+
+    public void setBoothAbandonedRound(final int round) {
+        this.boothAbandonedRound = round;
     }
 
     public long giantPeekUntilMillis() {
