@@ -42,7 +42,7 @@ public final class CompanionNavigator {
 
     private static final double ALLY_SEPARATION_RADIUS = 2.1;
     private static final double ALLY_SEPARATION_STRENGTH = 0.085;
-    private static final long REPATH_INTERVAL_MILLIS = 700L;
+    private static final long REPATH_INTERVAL_MILLIS = 2_000L;
     private static final long STUCK_REPATH_MILLIS = 900L;
 
     private record Intent(Location target, double stopDistance, double speed,
@@ -275,11 +275,19 @@ public final class CompanionNavigator {
         boothHolds.remove(id);
         final long now = System.currentTimeMillis();
         final PathState previous = paths.get(id);
+        // Never throw away an active path mid-sprint-jump!
+        // For urgent static destinations (booth rush / rest refill), keep the computed smooth path
+        // until arrival or stuck-repath; for normal paths, never repath while airborne unless in danger.
         if (previous != null && previous.urgent == urgent
                 && previous.allowSprintJump == allowSprintJump
                 && previous.target.distanceSquared(target) < 2.25
-                && now - previous.computedAt <= REPATH_INTERVAL_MILLIS
-                && (urgent || !isUpcomingPathInDanger(previous))) {
+                && (urgent
+                || (!isUpcomingPathInDanger(previous)
+                && (now - previous.computedAt <= REPATH_INTERVAL_MILLIS || !player.isOnGround())))) {
+            return;
+        }
+        // If we are mid-air on a jump and still have an active path to the same goal, wait until landing to repath
+        if (!player.isOnGround() && previous != null && previous.target.distanceSquared(target) < 4.0) {
             return;
         }
 
@@ -1337,7 +1345,7 @@ public final class CompanionNavigator {
         while (delta < -180.0f) {
             delta += 360.0f;
         }
-        final float maxTurn = 30.0f;
+        final float maxTurn = !player.isOnGround() ? 8.0f : 22.0f;
         final float yaw = previous + Math.max(-maxTurn, Math.min(maxTurn, delta));
         currentYaws.put(player.getUniqueId(), yaw);
         return yaw;
