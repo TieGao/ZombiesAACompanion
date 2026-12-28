@@ -36,14 +36,16 @@ import org.bukkit.entity.ArmorStand;
 import org.bukkit.entity.Creeper;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
-import org.bukkit.entity.SmallFireball;
+import org.bukkit.entity.Fireball;
 import org.bukkit.entity.Item;
+import org.bukkit.entity.LargeFireball;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.MagmaCube;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Projectile;
 import org.bukkit.entity.ShulkerBullet;
 import org.bukkit.entity.Slime;
+import org.bukkit.entity.SmallFireball;
 import org.bukkit.entity.TextDisplay;
 import org.bukkit.entity.Zombie;
 import org.bukkit.event.inventory.ClickType;
@@ -613,16 +615,17 @@ public final class CompanionBrain {
             handle.setBlockUntilMillis(0L);
             actions.clearActiveItem(bot);
         }
+        // In open-field combat (non-booth rounds), dodge BOTH Ghast LargeFireballs AND Blaze SmallFireballs!
+        // Knife-Block strictly blocks arrows / Blaze SmallFireballs / ShulkerBullets — NEVER Ghast LargeFireballs!
         final Projectile incomingProj = (round != 101 && !suppressCleanupBlock
                 && (handle.has(CompanionAbility.DODGE) || handle.has(CompanionAbility.KNIFE_BLOCK)))
-                ? findIncomingProjectile(bot) : null;
-        // In the elevated R40+ booth, pass incomingProj into tickGrandmasterBoothDefense so
-        // AS<->DS sliding, Shift+D Giant peek, and 1-tick atomic counter-fire are NEVER interrupted!
+                ? findIncomingProjectile(bot, !boothRound) : null;
         if (incomingProj != null && !(boothRound && isOnBoothPlatform(bot.getLocation(), 72.00))) {
             final boolean sidestepped = !boothRound && !approachingRevive && handle.has(CompanionAbility.DODGE)
                     && navigator.dodgeProjectile(bot, incomingProj.getVelocity(), movementSpeed(handle.tier()));
             final double projDistSq = incomingProj.getLocation().distanceSquared(bot.getLocation());
-            if (!approachingRevive && handle.has(CompanionAbility.KNIFE_BLOCK)
+            final boolean blockableProj = !(incomingProj instanceof LargeFireball);
+            if (blockableProj && !approachingRevive && handle.has(CompanionAbility.KNIFE_BLOCK)
                     && !boothRound && (!sidestepped || projDistSq <= 8.5 * 8.5)) {
                 if (startDirectionalKnifeBlock(handle, bot, incomingProj.getLocation(), now, 380L)) {
                     handle.setLastAction("block projectile");
@@ -1323,8 +1326,12 @@ public final class CompanionBrain {
         return false;
     }
 
-    private boolean shouldUseGiantDpsSpot(final GameView view, final Location boothRef) {
+    private boolean shouldUseGiantDpsSpot(final GameView view, final Location boothRef,
+                                          final boolean currentlyInGiantDps) {
         boolean trappedGiantReady = false;
+        // Hysteresis: enter Giant DPS when no non-Ghast ground mob is within 6.0m;
+        // once already sliding/in Giant DPS, only retreat to Safe Corner if a ground mob closes <= 4.5m!
+        final double groundMobCutoffSq = currentlyInGiantDps ? (4.5 * 4.5) : (6.0 * 6.0);
         for (final LivingEntity mob : view.liveZombies()) {
             if (mob == null || !mob.isValid() || mob.isDead()
                     || !mob.getWorld().equals(boothRef.getWorld())) {
@@ -1345,7 +1352,7 @@ public final class CompanionBrain {
                 return false;
             }
             if (mob.getType() != EntityType.GHAST
-                    && mob.getLocation().distanceSquared(boothRef) <= 6.0 * 6.0) {
+                    && mob.getLocation().distanceSquared(boothRef) <= groundMobCutoffSq) {
                 return false;
             }
         }
@@ -1720,6 +1727,19 @@ public final class CompanionBrain {
         if (safeCleanup) {
             navigator.clearExactSpot(bot);
             announceStage(handle, bot, gp, view, now, "后期安全清残怪");
+            // Actively sidestep incoming Ghast/Blaze fireballs while out in the open clearing sky Ghasts!
+            if (handle.has(CompanionAbility.DODGE)) {
+                final Projectile cleanupProj = findIncomingProjectile(bot, true);
+                if (cleanupProj != null && navigator.dodgeProjectile(
+                        bot, cleanupProj.getVelocity(), movementSpeed(handle.tier()))) {
+                    final LivingEntity shootWhileDodge = selectBoothTarget(bot, view, instaKill);
+                    if (shootWhileDodge != null && handle.has(CompanionAbility.SHOOT)) {
+                        aimAndShoot(handle, bot, gp, view, shootWhileDodge, now);
+                    }
+                    handle.setLastAction("late cleanup dodge fireball");
+                    return;
+                }
+            }
             if (hasOnlySkyGhastsRemaining(view)) {
                 handle.clearHuntCommit();
                 final Location skyPos = new Location(bot.getWorld(), 6.5, 71.0, 14.5);
@@ -1768,7 +1788,8 @@ public final class CompanionBrain {
         final Location boothCenterRef = new Location(bot.getWorld(), BOOTH_WALL_X, BOOTH_LEDGE_Y, BOOTH_SAFE_CORNER_Z);
         final boolean daBombRound = isDaBombRound(round);
         final boolean bombWave1 = daBombRound && isDaBombWave1Phase(view, bot, round, now);
-        final boolean giantDps = !daBombRound && shouldUseGiantDpsSpot(view, boothCenterRef);
+        final boolean currentlyNearGiantDps = isOnBoothPlatform(pos, 72.75) && pos.getZ() < BOOTH_BOMB_CENTER_Z;
+        final boolean giantDps = !daBombRound && shouldUseGiantDpsSpot(view, boothCenterRef, currentlyNearGiantDps);
         final Location targetSpot = boothSlotTarget(bot.getWorld(), handle.slot(), round, giantDps);
 
         final double requiredY = bombWave1 ? 72.05 : 72.75;
@@ -3821,12 +3842,15 @@ public final class CompanionBrain {
         return true;
     }
 
-    /** Detects hostile arrows / Blaze SmallFireballs / ShulkerBullets flying on an intercept course (never Ghast LargeFireball!). */
-    private Projectile findIncomingProjectile(final Player bot) {
+    /**
+     * Detects hostile arrows / Blaze SmallFireballs / ShulkerBullets (and optionally Ghast LargeFireballs
+     * for open-field dodging — NEVER for booth Knife-Block!).
+     */
+    private Projectile findIncomingProjectile(final Player bot, final boolean includeGhastFireball) {
         final Location botCenter = bot.getLocation().add(0.0, 1.0, 0.0);
         Projectile mostUrgent = null;
         double bestEta = Double.MAX_VALUE;
-        for (final Entity entity : bot.getWorld().getNearbyEntities(botCenter, 18.0, 8.0, 18.0)) {
+        for (final Entity entity : bot.getWorld().getNearbyEntities(botCenter, 22.0, 12.0, 22.0)) {
             if (!(entity instanceof Projectile proj) || !proj.isValid()) {
                 continue;
             }
@@ -3836,8 +3860,10 @@ public final class CompanionBrain {
             if (proj instanceof AbstractArrow arrow && arrow.isInBlock()) {
                 continue;
             }
-            // Strictly SmallFireball (Blaze volley), NEVER LargeFireball (Ghast fireball) — matching client AutoBlock!
-            if (!(proj instanceof AbstractArrow || proj instanceof SmallFireball || proj instanceof ShulkerBullet)) {
+            final boolean isFireballMatch = includeGhastFireball
+                    ? (proj instanceof Fireball)
+                    : (proj instanceof SmallFireball);
+            if (!(proj instanceof AbstractArrow || isFireballMatch || proj instanceof ShulkerBullet)) {
                 continue;
             }
             final Vector vel = proj.getVelocity();
@@ -3847,12 +3873,14 @@ public final class CompanionBrain {
             }
             final Vector rel = botCenter.toVector().subtract(proj.getLocation().toVector());
             final double t = rel.dot(vel) / speedSq;
-            if (t <= 0.0 || t > 18.0) {
+            final double maxEta = (proj instanceof LargeFireball) ? 28.0 : 18.0;
+            if (t <= 0.0 || t > maxEta) {
                 continue; // Moving away or too far
             }
             final Vector closest = proj.getLocation().toVector().add(vel.clone().multiply(t));
             final double missDistSq = closest.distanceSquared(botCenter.toVector());
-            if (missDistSq <= 1.45 * 1.45 && t < bestEta) {
+            final double hitRadius = (proj instanceof LargeFireball) ? 2.4 : 1.45;
+            if (missDistSq <= hitRadius * hitRadius && t < bestEta) {
                 // Ignore projectiles blocked by a solid roof/wall (e.g. sky Ghast fireballs
                 // hitting the Park Entrance booth awning roof above the bot!).
                 final Vector projToBot = botCenter.toVector().subtract(proj.getLocation().toVector());

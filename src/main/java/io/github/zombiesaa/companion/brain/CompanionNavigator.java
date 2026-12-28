@@ -811,7 +811,9 @@ public final class CompanionNavigator {
         //   - Push into +Z (south safe corner) or -Z (north Giant DPS corner) when braceCornerZ != 0.
         if (current.getY() >= 72.75) {
             if (hold.braceWallX()) {
-                vx = Math.max(vx, 0.14);
+                // Lighter wall brace while sliding along Z (>0.35m) so full walk speed goes into Z slide!
+                final double wallPush = Math.abs(dz) > 0.35 ? 0.06 : 0.14;
+                vx = Math.max(vx, wallPush);
             } else if (player.isSneaking() && current.getX() + vx < 14.70) {
                 // Shift+D safe west-edge clamp on y=73 stone_brick_stairs (15,72,13):
                 // center at x=14.70 keeps east hitbox edge (15.00) safely on the stair!
