@@ -1839,7 +1839,7 @@ public final class CompanionBrain {
         final boolean swordDisabled = isKnifeGuardDisabled(bot);
         final CompanionBlockAngleSolver.ThreatSummary blockSummary = CompanionBlockAngleSolver.evaluate(bot, view);
         if (swordDisabled
-                || (slidingInBooth && selfHealthRatio > 0.35)
+                || slidingInBooth
                 || (giantDps && selfHealthRatio > 0.45 && !blockSummary.incomingProjectileThreat())) {
             if (now < handle.blockUntilMillis() || bot.isHandRaised() || bot.isBlocking()) {
                 handle.setBlockUntilMillis(0L);
@@ -1863,7 +1863,7 @@ public final class CompanionBrain {
         final boolean wantBlock = handle.has(CompanionAbility.KNIFE_BLOCK)
                 && !swordDisabled
                 && round != 101
-                && !(slidingInBooth && selfHealthRatio > 0.35)
+                && !slidingInBooth
                 && blockSummary.blockYaw() != null
                 && (blockSummary.incomingProjectileThreat()
                 || (blockSummary.blockThreatPresent()
