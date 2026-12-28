@@ -591,7 +591,7 @@ public final class CompanionBrain {
                     && bot.getWorld().equals(handle.orderLocation().getWorld());
             final boolean allowActiveRescue = !hasExplicitOrder
                     && approachingRevive
-                    && (isLastWaveSafeCleanup(view, now) || bot.getLocation().getY() >= 72.00);
+                    && (isLastWaveSafeCleanup(view, now) || isOnBoothPlatform(bot.getLocation(), 72.00));
             if (!hasExplicitOrder && !allowActiveRescue) {
                 final LivingEntity boothVis = selectPerceivedTarget(handle, bot, view, instaKill);
                 if (boothVis != null) {
@@ -618,7 +618,7 @@ public final class CompanionBrain {
                 ? findIncomingProjectile(bot) : null;
         // In the elevated R40+ booth, pass incomingProj into tickGrandmasterBoothDefense so
         // AS<->DS sliding, Shift+D Giant peek, and 1-tick atomic counter-fire are NEVER interrupted!
-        if (incomingProj != null && !(boothRound && bot.getLocation().getY() >= 72.00)) {
+        if (incomingProj != null && !(boothRound && isOnBoothPlatform(bot.getLocation(), 72.00))) {
             final boolean sidestepped = !boothRound && !approachingRevive && handle.has(CompanionAbility.DODGE)
                     && navigator.dodgeProjectile(bot, incomingProj.getVelocity(), movementSpeed(handle.tier()));
             final double projDistSq = incomingProj.getLocation().distanceSquared(bot.getLocation());
@@ -638,13 +638,13 @@ public final class CompanionBrain {
         //     (In the elevated R40+ booth, fall through to tickGrandmasterBoothDefense so
         //      we can perform AutoBlock-style atomic shoot + immediate re-guard in the same tick!)
         if (round != 101 && !approachingRevive && handle.has(CompanionAbility.KNIFE_BLOCK)
-                && !(boothRound && bot.getLocation().getY() >= 72.00)
+                && !(boothRound && isOnBoothPlatform(bot.getLocation(), 72.00))
                 && now < handle.blockUntilMillis()) {
             final LivingEntity closestMob = nearestThreatAny(bot, view, boothRound ? 12.0 : 6.5);
             if (closestMob != null) {
                 if (startDirectionalKnifeBlock(handle, bot, closestMob.getEyeLocation(),
                         now, handle.blockUntilMillis() - now)) {
-                    if (boothRound && bot.getLocation().getY() >= 72.00) {
+                    if (boothRound && isOnBoothPlatform(bot.getLocation(), 72.00)) {
                         holdBoothPosition(handle, bot, view, round, false, false, passiveReviving, now);
                     } else if (!boothRound && handle.has(CompanionAbility.DODGE) && !passiveReviving) {
                         navigator.dodge(bot, nearbyThreats(bot, view, 12.0), 7.5,
@@ -1667,6 +1667,13 @@ public final class CompanionBrain {
                 jumpIfLow, braceWallX, braceCornerZ, yaw, pitch, 350L);
     }
 
+    /** True only when physically within the Park Entrance booth/trapdoor X/Z footprint AND at/above {@code minY}. */
+    private static boolean isOnBoothPlatform(final Location pos, final double minY) {
+        return pos != null && pos.getY() >= minY
+                && pos.getX() >= 13.6 && pos.getX() <= 16.5
+                && pos.getZ() >= 12.0 && pos.getZ() <= 17.0;
+    }
+
     private void tickGrandmasterBoothDefense(final CompanionHandle handle, final Player bot,
                                              final GamePlayer gp, final GameView view,
                                              final long now, final int round,
@@ -1765,7 +1772,8 @@ public final class CompanionBrain {
         final Location targetSpot = boothSlotTarget(bot.getWorld(), handle.slot(), round, giantDps);
 
         final double requiredY = bombWave1 ? 72.05 : 72.75;
-        if (pos.getY() < requiredY) {
+        final boolean onBoothLedgeOrTrapdoor = isOnBoothPlatform(pos, 72.05);
+        if (!isOnBoothPlatform(pos, requiredY)) {
             // Pure uninterrupted full-speed sprint-jump straight into the booth:
             // NEVER turn head back to shoot (aimAndShoot kills forward sprint-jump!) and drop any block/sneak!
             if (now < handle.blockUntilMillis() || bot.isHandRaised() || bot.isBlocking()) {
@@ -1778,7 +1786,7 @@ public final class CompanionBrain {
             announceStage(handle, bot, gp, view, now,
                     bombWave1 ? "后期战术：活板门清第1波" : "后期战术：进亭子防守");
             final double distToBooth = pos.distance(boothCenterRef);
-            if (distToBooth > 4.8 && pos.getY() < 72.05) {
+            if (distToBooth > 4.8 && !onBoothLedgeOrTrapdoor) {
                 navigator.moveTowardUrgent(bot,
                         new Location(bot.getWorld(), BOOTH_APPROACH_X, BOOTH_APPROACH_Y, BOOTH_APPROACH_Z),
                         0.9, movementSpeed(handle.tier()), 0);
@@ -1787,7 +1795,7 @@ public final class CompanionBrain {
             }
             // Precision 2-step climb: ground -> iron trapdoor (14.5, 72.19, 14.5) -> y=73 booth ledge!
             // Face forward toward the climb target while climbing (never walk backward facing BOOTH_YAW=92°!).
-            final Location climbTarget = (bombWave1 || pos.getY() < 72.05)
+            final Location climbTarget = (bombWave1 || !onBoothLedgeOrTrapdoor)
                     ? new Location(bot.getWorld(), BOOTH_TRAPDOOR_X, BOOTH_TRAPDOOR_Y, BOOTH_TRAPDOOR_Z)
                     : targetSpot;
             final float climbYaw = yawToward(pos, climbTarget);
