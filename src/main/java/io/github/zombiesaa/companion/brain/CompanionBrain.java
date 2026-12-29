@@ -1261,6 +1261,17 @@ public final class CompanionBrain {
                 handle.setLastAction(giantLive ? "rc giant shelter" : "rc blob refuge");
                 return;
             }
+            // Already at Roller Coaster refuge with no target in FOV: watch the RC doorway toward Park Entrance
+            // instead of turning around to stare at the Lucky Chest / back wall!
+            if (visibleTarget == null && !hasAnyThreatWithinEdge(bot, view, 4.0)
+                    && bot.getLocation().getX() < -14.0 && bot.getLocation().getZ() >= 18.0) {
+                navigator.brake(bot);
+                final Location rcDoorway = new Location(bot.getWorld(), -14.5, 72.0, 21.5);
+                final float doorYaw = yawToward(bot.getEyeLocation(), rcDoorway);
+                smoothTurnToAngles(bot, doorYaw, 0.0f, 10.0f);
+                handle.setLastAction(giantLive ? "rc watch doorway (giant)" : "rc watch doorway (eco)");
+                return;
+            }
         }
 
         // 6a-post. Opening Post Defense (A/B/C/D) — EXTREME / HIGH only:
@@ -2371,8 +2382,9 @@ public final class CompanionBrain {
             final boolean hasZapper = ownsFamily(bot, WeaponFamily.ZAPPER);
             final boolean weaponGrad = CompanionWeaponInventory.hasGraduatedWeapons(actions, bot);
             final boolean coreGrad = hasGraduatedLoadout(bot, gp);
-            // Only treat a bot as needing Zapper funnel if they genuinely lack Zapper AND have < 1,500G
-            if (!hasZapper && gp.getGold() < 1_500L) {
+            // Only treat an EXTREME/HIGH teammate as needing Zapper funnel (never throttle a solo
+            // Grandmaster for MID/LOW bots — LOW Trainees literally refuse to pick up Zapper!).
+            if (healerEligibleTier && !hasZapper && gp.getGold() < 1_500L) {
                 anyNeedsZapperFund = true;
                 if (gp.getGold() < lowestMissingZapperGold) {
                     lowestMissingZapperGold = gp.getGold();
@@ -6219,6 +6231,14 @@ public final class CompanionBrain {
 
     private float pickPurposefulYaw(final Player bot, final GameView view, final float fallbackYaw) {
         final Location eye = bot.getEyeLocation();
+        // When sheltering inside Roller Coaster (e.g. R18/R23/R26 Blob refuge), ALWAYS watch the
+        // Roller Coaster doorway toward Park Entrance (-14.5, 72, 21.5) instead of facing the back wall!
+        if (eye.getX() < -14.0 && eye.getZ() >= 18.0) {
+            final Location rcDoorway = new Location(bot.getWorld(), -14.5, 72.0, 21.5);
+            final float doorYaw = yawToward(eye, rcDoorway);
+            final float jitter = (float) ((ThreadLocalRandom.current().nextDouble() - 0.5) * 24.0);
+            return isSightlineOpen(bot, doorYaw + jitter, 3.5) ? (doorYaw + jitter) : doorYaw;
+        }
         final Location arenaCenter = new Location(bot.getWorld(), ARENA_CENTER_X, ARENA_CENTER_Y, ARENA_CENTER_Z);
         final double distToCenter = Math.hypot(eye.getX() - ARENA_CENTER_X, eye.getZ() - ARENA_CENTER_Z);
         final float centerYaw = yawToward(eye, arenaCenter);
