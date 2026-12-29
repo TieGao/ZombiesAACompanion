@@ -2262,12 +2262,21 @@ public final class CompanionBrain {
         long lowestMissingZapperGold = Long.MAX_VALUE;
         int liveCount = 0;
 
-        // Solo AI companion is ALWAYS DPS — never demote a lone companion into Support Healer!
-        final boolean allowHealerRole = handles.size() >= 2;
+        // Only EXTREME (Grandmaster) and HIGH (Elite) bots recognize the Support Healer role,
+        // and ONLY when at least 2 EXTREME/HIGH bots are in the squad!
+        // A lone Grandmaster/Elite paired with MID/LOW bots ALWAYS stays DPS!
+        int highTierBotCount = 0;
+        for (final CompanionHandle h : handles) {
+            if (h.tier() == CompanionTier.EXTREME || h.tier() == CompanionTier.HIGH) {
+                highTierBotCount++;
+            }
+        }
+        final boolean allowHealerRole = highTierBotCount >= 2;
 
         for (final CompanionHandle h : handles) {
             h.setEconomyYielding(false);
-            if (!allowHealerRole || h.tier() == CompanionTier.LOW) {
+            final boolean healerEligibleTier = h.tier() == CompanionTier.EXTREME || h.tier() == CompanionTier.HIGH;
+            if (!allowHealerRole || !healerEligibleTier) {
                 h.setSupportHealer(false);
             }
             final Player bot = Bukkit.getPlayer(h.uuid());
@@ -2303,7 +2312,7 @@ public final class CompanionBrain {
             // add a small tie-breaker if the bot already bought QUICK_FIRE so we avoid wasting gold replacing perks.
             final double weaponScore = CompanionWeaponInventory.weaponOnlyPowerScore(actions, bot, gp)
                     + (gp.hasPerk(PerkType.QUICK_FIRE) ? 35.0 : 0.0);
-            if (allowHealerRole && h.tier() != CompanionTier.LOW
+            if (allowHealerRole && healerEligibleTier
                     && !h.isSupportHealer() && round >= 25 && !coreGrad && !weaponGrad
                     && weaponScore < lowestUngraduatedWeaponScore) {
                 lowestUngraduatedWeaponScore = weaponScore;
