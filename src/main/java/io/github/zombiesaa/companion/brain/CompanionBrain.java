@@ -1943,7 +1943,7 @@ public final class CompanionBrain {
                 lastWaveSettled = (now - roundStartedAtMillis) >= (lastWaveAtMs + 6_000L);
             }
         }
-        if (!lastWaveSettled) {
+        if (!lastWaveSettled || view.liveZombies().size() > 6) {
             return false;
         }
         // On late X1 Zombie Wolf rounds (R61/71/81/91), do NOT step out while an active wolf PACK (>= 3)
@@ -4069,10 +4069,10 @@ public final class CompanionBrain {
                 hitSet.add(other);
             }
 
-            // NEVER waste economy by using Lightning Rod on ANY Slime/Magma Blob (including
-            // Mega Slime / Mega Magma bosses and split children — flat 50G + huge damage wastes
-            // massive gold!) unless true near-death emergency (HP <= 35%).
-            if (hpRatio > 0.35) {
+            // NEVER waste economy by using Lightning Rod on Slime/Magma Blobs during Eco / Mega Eco
+            // rounds (R10-R39, R43, R47, R52, R56, R57) unless true near-death emergency (HP <= 35%).
+            // In R40+ non-eco late-game rounds (e.g. R67), blast Blobs freely with Lightning Rod!
+            if (hpRatio > 0.35 && isExplicitEcoRound(view.round())) {
                 boolean hitsBlob = false;
                 for (final LivingEntity hit : hitSet) {
                     if (isProtectedBlob(hit, view, instaKill) || isCubeBlob(hit)) {
@@ -7484,8 +7484,20 @@ public final class CompanionBrain {
      * EXTREME &amp; HIGH always know; MID only obeys if a Grandmaster sent an "eco" callout
      * in chat this round (Elites don't call out!); LOW never obeys.
      */
+    /** True on pre-R40 rounds or explicit R40+ Eco / Mega Eco rounds (R43, R47, R52, R56, R57). */
+    private static boolean isExplicitEcoRound(final int round) {
+        if (round < 40) {
+            return true;
+        }
+        return round == 43 || round == 47 || round == 52 || round == 56 || round == 57;
+    }
+
     private boolean respectsBlobFarming(final CompanionHandle handle, final int round) {
         if (handle == null) {
+            return false;
+        }
+        // In R40+ late game, NEVER farm/protect Blobs unless it is an explicit Eco round!
+        if (round >= 40 && !isExplicitEcoRound(round)) {
             return false;
         }
         return switch (handle.tier()) {
