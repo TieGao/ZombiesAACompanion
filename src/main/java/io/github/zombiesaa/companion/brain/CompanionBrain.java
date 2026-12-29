@@ -1288,6 +1288,11 @@ public final class CompanionBrain {
             announceStage(handle, bot, gp, view, now, "补充主力枪弹药");
             return;
         }
+        // 4-low. Trainee (LOW) empty-magazine refill: once ALL owned guns hit 0% ammo, run to refill!
+        if (handle.tier() == CompanionTier.LOW
+                && tryLowEmptyAmmoRefill(handle, bot, gp, view, now, visibleTarget)) {
+            return;
+        }
 
         // 5. Safe Power-Up observation & memory-backed pickup (blocked during 9s Giant spawn warning!)
         if (handle.has(CompanionAbility.PICKUP_POWERUPS) && round < 35) {
@@ -1345,10 +1350,14 @@ public final class CompanionBrain {
         }
         // 5c. Grandmaster (EXTREME) Giant Warning Pre-Aim (PRIORITIZED ABOVE normal shopping/economy!):
         // When the 9s Giant spawn warning sounds on non-booth rounds, each EXTREME bot holds
-        // its Zapper and pre-aims one of the 3 Giant spawn points (non-repeating!) unless a Giant is
+        // its Zapper and pre-aims its chosen Giant spawn point (non-repeating!) unless a Giant is
         // already visible to shoot or a close melee threat (< 3.5m) requires immediate self-defense.
+        // Do NOT gate on selfHealthRatio <= 0.60 (`survivalThreatened`) so taking a hit from an
+        // interrupting mob never prevents re-correcting back to the chosen Giant pre-aim angle!
+        final boolean meleeInterruptForPreAim = !immediateThreats.isEmpty()
+                || hasAnyThreatWithinEdge(bot, view, 3.5);
         if (handle.tier() == CompanionTier.EXTREME && giantWarningNow
-                && !boothRound && !survivalThreatened
+                && !boothRound && !meleeInterruptForPreAim
                 && shouldAvoidGiantSpawns(view, round)
                 && (visibleTarget == null
                 || (visibleTarget.getType() != EntityType.GIANT && edgeDistance(bot, visibleTarget) > 3.5))) {
@@ -4121,6 +4130,125 @@ public final class CompanionBrain {
     }
 
     /**
+     * Trainee (LOW) empty-ammo refill: once ALL owned firearms are completely dry (0% ammo),
+     * the Trainee walks/sprints to the Park Entrance ammo refill station to buy ammo (favoring
+     * Flamethrower first if owned).
+     */
+    private int findTraineeEmptyRefillSlot(final Player bot, final GamePlayer gp) {
+        if (bot == null || gp == null) {
+            return -1;
+        }
+        boolean hasFirearm = false;
+        int flameEmptySlot = -1;
+        int firstEmptySlot = -1;
+        for (int slot = 1; slot <= 3; slot++) {
+            final WeaponType weapon = actions.weaponOf(bot.getInventory().getItem(slot));
+            if (weapon == null || !weapon.isFirearm()) {
+                continue;
+            }
+            hasFirearm = true;
+            final WeaponState state = gp.getWeapon(weapon);
+            if (state == null || CompanionWeaponInventory.totalAmmoRatio(weapon, state) > 0.0) {
+                // Still has at least one gun with ammo remaining -> not completely dry yet
+                return -1;
+            }
+            if (weapon.getFamily() == WeaponFamily.FLAMETHROWER && flameEmptySlot < 0) {
+                flameEmptySlot = slot;
+            }
+            if (firstEmptySlot < 0) {
+                firstEmptySlot = slot;
+            }
+        }
+        if (!hasFirearm) {
+            return -1;
+        }
+        return flameEmptySlot >= 0 ? flameEmptySlot : firstEmptySlot;
+    }
+
+    private boolean tryLowEmptyAmmoRefill(final CompanionHandle handle, final Player bot,
+                                          final GamePlayer gp, final GameView view, final long now,
+                                          final LivingEntity threat) {
+        final int round = view == null ? 0 : view.round();
+        if (isPostWorldEnderRound(view, round)) {
+            return false;
+        }
+        final long refillCost = ammoRefillCost(round);
+        if (now < handle.nextRefillAtMillis() || gp.getGold() < refillCost) {
+            return false;
+        }
+        if (isOwnLuckyChestBusy(bot, view, now)) {
+            return false;
+        }
+        if (findTraineeEmptyRefillSlot(bot, gp) < 0) {
+            return false;
+        }
+        ComponentDefinition station = findComponent(view, ComponentType.AMMO_REFILL,
+                "real_ammo_refill_parkentrance");
+        if (station == null) {
+            station = nearestComponent(bot, view, ComponentType.AMMO_REFILL, null);
+        }
+        if (station == null) {
+            return false;
+        }
+        final Location standPos = new Location(bot.getWorld(), -6.5, 71.0, 27.5);
+        if (isDestinationBlockedByBlob(standPos, view)) {
+            return false;
+        }
+        final double distToStation = bot.getLocation().distance(standPos);
+        if (distToStation > 3.6) {
+            if (hasAnyThreatWithinEdge(bot, view, 3.0)) {
+                return false;
+            }
+            setBotSneaking(bot, false);
+            navigator.moveToward(bot, standPos, 1.0, movementSpeed(handle, now), 1,
+                    handle.randomSprintJumpActive(now), CompanionNavigator.NavPriority.OBJECTIVE);
+            handle.setLastAction("low empty refill");
+            return true;
+        }
+        faceTarget(bot, blockCenter(bot, station.trigger()));
+        boolean refilledAny = false;
+        for (int tries = 0; tries < 3; tries++) {
+            int slot = -1;
+            int firstEmpty = -1;
+            for (int s = 1; s <= 3; s++) {
+                final WeaponType w = actions.weaponOf(bot.getInventory().getItem(s));
+                if (w == null || !w.isFirearm()) {
+                    continue;
+                }
+                final WeaponState st = gp.getWeapon(w);
+                if (st != null && CompanionWeaponInventory.totalAmmoRatio(w, st) <= 0.0) {
+                    if (w.getFamily() == WeaponFamily.FLAMETHROWER) {
+                        slot = s;
+                        break;
+                    }
+                    if (firstEmpty < 0) {
+                        firstEmpty = s;
+                    }
+                }
+            }
+            if (slot < 0) {
+                slot = firstEmpty;
+            }
+            if (slot < 0 || gp.getGold() < refillCost) {
+                break;
+            }
+            final long goldBefore = gp.getGold();
+            selectHotbarSync(bot, slot);
+            actions.useComponent(bot, station.id());
+            if (gp.getGold() < goldBefore) {
+                refilledAny = true;
+            } else {
+                break;
+            }
+        }
+        ServerPlayerInput.syncEquipment(bot);
+        navigator.brake(bot);
+        handle.setNextRefillAtMillis(now + (refilledAny ? 2_000L : 800L));
+        handle.setLastAction("low ammo refill");
+        return true;
+    }
+
+    /**
      * Smart combat skill evaluation (parity with SmartHandler.findBestLightningPlan):
      * - Heal at HP <= 55%.
      * - Lightning Rod evaluates all live hostiles within 28.0m (10.0m chain radius around primary),
@@ -5200,6 +5328,9 @@ public final class CompanionBrain {
         Location spawnLoc = spawns.get(assignedIdx);
         Location aimPoint = spawnLoc.clone().add(0.0, 3.2, 0.0);
         if (!hasBlockLineOfSight(bot.getEyeLocation(), aimPoint)) {
+            // Temporarily occluded (e.g. after dodging an interrupting mob): aim at a visible fallback
+            // WITHOUT overwriting `giantPreAimAssignments` so we immediately re-correct back to our
+            // originally chosen pre-aim point as soon as line-of-sight clears!
             int visibleFallback = -1;
             for (int i = 0; i < spawns.size(); i++) {
                 if (i != assignedIdx && hasBlockLineOfSight(bot.getEyeLocation(),
@@ -5211,9 +5342,7 @@ public final class CompanionBrain {
             if (visibleFallback < 0) {
                 return false;
             }
-            assignedIdx = visibleFallback;
-            giantPreAimAssignments.put(bot.getUniqueId(), assignedIdx);
-            spawnLoc = spawns.get(assignedIdx);
+            spawnLoc = spawns.get(visibleFallback);
             aimPoint = spawnLoc.clone().add(0.0, 3.2, 0.0);
         }
         // Switch hotbar to Zapper (highest-priority burst weapon against Giant spawn!)
@@ -5229,7 +5358,7 @@ public final class CompanionBrain {
         if (dir.lengthSquared() > 0.01) {
             dir.setDirection(dir.toVector());
             smoothLookToward(bot, dir.getYaw(), clampPitch(dir.getPitch()),
-                    aimTurnSpeedYaw(handle.tier()), aimTurnSpeedPitch(handle.tier()), 8.0f, 350L);
+                    48.0f, 36.0f, 4.0f, 400L);
         }
         return true;
     }
@@ -7592,6 +7721,12 @@ public final class CompanionBrain {
                 || !gp.hasPerk(PerkType.FROZEN_BULLETS)
                 || gp.getPerkTier(PerkType.EXTRA_HEALTH) < 2)
                 && tryTraineeMimicBehavior(handle, bot, gp, view, now, visibleTarget, false)) {
+            setBotSneaking(bot, false);
+            return;
+        }
+        // If LOW's guns are completely empty (0% ammo), run out to refill during rest or when locally safe
+        if ((isPreRoundRest(view) || !hasAnyThreatWithinEdge(bot, view, 6.0))
+                && tryLowEmptyAmmoRefill(handle, bot, gp, view, now, visibleTarget)) {
             setBotSneaking(bot, false);
             return;
         }
