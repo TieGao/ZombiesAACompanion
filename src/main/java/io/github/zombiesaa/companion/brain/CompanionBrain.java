@@ -1314,27 +1314,32 @@ public final class CompanionBrain {
         handle.setLastAction("patrol");
     }
 
-    /** True when Slime/Magma Blobs are flooding the Park Entrance center around (0, 72, 12). */
+    private static boolean isCubeBlob(final LivingEntity mob) {
+        return mob != null && (mob instanceof Slime || mob instanceof MagmaCube
+                || mob.getType() == EntityType.SLIME || mob.getType() == EntityType.MAGMA_CUBE);
+    }
+
+    /** True when Slime/Magma Blobs are flooding the Park Entrance plaza. */
     private boolean isCenterFloodedByBlobs(final GameView view) {
         if (view == null || view.liveZombies().isEmpty()) {
             return false;
         }
-        int blobsNearCenter = 0;
-        int largeBlobsNearCenter = 0;
+        int blobsInPlaza = 0;
+        int largeBlobsInPlaza = 0;
         for (final LivingEntity mob : view.liveZombies()) {
-            if (mob == null || !mob.isValid() || mob.isDead() || !(mob instanceof Slime)) {
+            if (mob == null || !mob.isValid() || mob.isDead() || !isCubeBlob(mob)) {
                 continue;
             }
-            final double dx = mob.getLocation().getX() - ARENA_CENTER_X;
-            final double dz = mob.getLocation().getZ() - ARENA_CENTER_Z;
-            if (dx * dx + dz * dz <= 13.5 * 13.5) {
-                blobsNearCenter++;
+            final double x = mob.getLocation().getX();
+            final double z = mob.getLocation().getZ();
+            if (!CompanionNavigator.isInOuterArea(x, z)) {
+                blobsInPlaza++;
                 if (mob.getWidth() >= 1.8) {
-                    largeBlobsNearCenter++;
+                    largeBlobsInPlaza++;
                 }
             }
         }
-        return blobsNearCenter >= 4 || largeBlobsNearCenter >= 2;
+        return blobsInPlaza >= 4 || largeBlobsInPlaza >= 2;
     }
 
     private boolean hasAnyLiveGiant(final GameView view) {
@@ -3273,7 +3278,7 @@ public final class CompanionBrain {
                         && e.getWorld().equals(bot.getWorld()))
                 .filter(e -> e.getLocation().distanceSquared(bot.getLocation()) <= 40.0 * 40.0)
                 .filter(e -> bot.hasLineOfSight(e)
-                        || (e instanceof Slime
+                        || (isCubeBlob(e)
                         && CompanionShotSimulator.findBestAimPoint(bot, e, 32.0, 0.35, false) != null))
                 .filter(e -> isWithinPerception(bot, lookDir, halfFovCos, e))
                 .filter(e -> !shouldHoldFireForBlob(e, bot, view, instaKill))
@@ -3370,10 +3375,10 @@ public final class CompanionBrain {
                     valid = false;
                 } else if (living.getLocation().distanceSquared(bot.getLocation()) <= 36.0 * 36.0
                         && (bot.hasLineOfSight(living)
-                        || (living instanceof Slime
+                        || (isCubeBlob(living)
                         && CompanionShotSimulator.findBestAimPoint(bot, living, 32.0, 0.35, false) != null))) {
                     // Already shootable (just outside current FOV or protruding from a wall) -> turn toward it immediately!
-                    final Location lookAt = living instanceof Slime
+                    final Location lookAt = isCubeBlob(living)
                             ? CompanionShotSimulator.findBestAimPoint(bot, living, 32.0, 0.35, false)
                             : living.getEyeLocation();
                     faceTarget(bot, lookAt != null ? lookAt : living.getEyeLocation());
@@ -3394,7 +3399,7 @@ public final class CompanionBrain {
         final Location windowTrigger = findNearestUnlockedWindowTrigger(bot, view, straggler.getLocation(), 7.0);
         final Location goal;
         final long commitMs;
-        if (straggler instanceof Slime) {
+        if (isCubeBlob(straggler)) {
             // Slime / Magma Blobs can wedge half-inside walls/shops: rotate across multiple standable
             // firing angles & distances every 2.5s so bots actively probe for an unobstructed shot angle!
             goal = pickBlobProbePosition(handle.slot(), bot, straggler, now);
@@ -3410,7 +3415,7 @@ public final class CompanionBrain {
             commitMs = HUNT_COMMIT_MILLIS;
         }
         handle.commitHuntGoal(goal, straggler.getUniqueId(), now + commitMs);
-        navigator.moveToward(bot, goal, (windowTrigger != null && !(straggler instanceof Slime)) ? 2.0 : 2.2,
+        navigator.moveToward(bot, goal, (windowTrigger != null && !isCubeBlob(straggler)) ? 2.0 : 2.2,
                 speed, goalRange);
         return true;
     }
@@ -4287,7 +4292,7 @@ public final class CompanionBrain {
             }
             final double halfWidth = mob.getWidth() * 0.5;
             final boolean highThreat = mob.getType() == EntityType.GIANT || isLateHighThreatMob(mob);
-            final boolean isBlob = mob instanceof Slime;
+            final boolean isBlob = isCubeBlob(mob);
             // 1. Guarding near the Power-Up itself:
             //    - Giants / high-threats: 10m; Blobs: 3.4m + halfWidth (avoid bumping farmed Blobs);
             //    - Ordinary zombies: only block if practically standing ON the drop (<= 2.0m) AND
