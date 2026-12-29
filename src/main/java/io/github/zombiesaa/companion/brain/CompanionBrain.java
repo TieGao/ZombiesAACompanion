@@ -3868,7 +3868,13 @@ public final class CompanionBrain {
                 continue;
             }
             final double distSq = item.getLocation().distanceSquared(bot.getLocation());
-            if (distSq > HEARING_RADIUS * HEARING_RADIUS) {
+            final boolean inParkEntrance = !CompanionNavigator.isInOuterArea(
+                    item.getLocation().getX(), item.getLocation().getZ());
+            final boolean blinking = item.getTicksLived() >= 400;
+            // Notice Power-Ups within 5.5m hearing, OR blinking/mid-range (<= 14m) Park Entrance drops
+            // with direct LOS (hologram/glow cue), OR any Power-Up inside the front FOV cone!
+            final boolean peripheralCue = inParkEntrance && (blinking || distSq <= 14.0 * 14.0);
+            if (!peripheralCue && distSq > HEARING_RADIUS * HEARING_RADIUS) {
                 final Vector toItem = item.getLocation().toVector()
                         .subtract(bot.getLocation().toVector()).setY(0);
                 if (toItem.lengthSquared() > 0.0001) {
@@ -3983,18 +3989,46 @@ public final class CompanionBrain {
 
     private float pickPurposefulYaw(final Player bot, final GameView view, final float fallbackYaw) {
         final Location eye = bot.getEyeLocation();
-        // Primary gaze target: Park Entrance arena center (0, 72, 12) — NEVER stare into outer-area corners!
         final Location arenaCenter = new Location(bot.getWorld(), ARENA_CENTER_X, ARENA_CENTER_Y, ARENA_CENTER_Z);
+        final double distToCenter = Math.hypot(eye.getX() - ARENA_CENTER_X, eye.getZ() - ARENA_CENTER_Z);
         final float centerYaw = yawToward(eye, arenaCenter);
+
+        // When standing near the central flowerbed (<= 8.5m from 0, 72, 12), look OUTWARD across
+        // the Park Entrance perimeter windows & doorway approaches (sweeping for zombies & Power-Ups!)
+        // instead of staring inward at the empty flowerbed with backs turned to the perimeter!
+        // When standing further out (> 8.5m), face INWARD across (0, 72, 12) to cover the whole plaza.
+        if (distToCenter <= 8.5) {
+            if (view.map() != null && !view.map().windows().isEmpty()) {
+                final List<WindowDefinition> parkWindows = view.map().windows().stream()
+                        .filter(w -> w.area() == null || w.area().isBlank()
+                                || "park_entrance".equalsIgnoreCase(w.area()))
+                        .filter(w -> !CompanionNavigator.isInOuterArea(w.trigger().centerX(), w.trigger().centerZ()))
+                        .toList();
+                if (!parkWindows.isEmpty()) {
+                    final WindowDefinition w = parkWindows.get(ThreadLocalRandom.current().nextInt(parkWindows.size()));
+                    final float wy = yawToward(eye, blockCenter(bot, w.trigger()));
+                    if (isSightlineOpen(bot, wy, 4.0)) {
+                        return wy;
+                    }
+                }
+            }
+            // Outward sweep opposite centerYaw (with +/- 60 deg variation)
+            final float outward = centerYaw + 180.0f + (ThreadLocalRandom.current().nextInt(3) - 1) * 60.0f;
+            if (isSightlineOpen(bot, outward, 4.0)) {
+                return outward;
+            }
+        }
+
         final boolean centerOpen = isSightlineOpen(bot, centerYaw, 4.0);
-        // Occasionally (20%) glance at a Park Entrance window; otherwise always face the arena center (0, 72, 12)
-        if (view.map() != null && !view.map().windows().isEmpty()
-                && ThreadLocalRandom.current().nextInt(5) == 0) {
+        if (centerOpen && ThreadLocalRandom.current().nextInt(3) != 0) {
+            return centerYaw;
+        }
+        if (view.map() != null && !view.map().windows().isEmpty()) {
             final List<WindowDefinition> nearby = view.map().windows().stream()
                     .filter(w -> w.area() == null || w.area().isBlank()
                             || "park_entrance".equalsIgnoreCase(w.area()))
                     .filter(w -> !CompanionNavigator.isInOuterArea(w.trigger().centerX(), w.trigger().centerZ()))
-                    .filter(w -> bot.getLocation().distanceSquared(blockCenter(bot, w.trigger())) <= 20.0 * 20.0)
+                    .filter(w -> bot.getLocation().distanceSquared(blockCenter(bot, w.trigger())) <= 22.0 * 22.0)
                     .toList();
             if (!nearby.isEmpty()) {
                 final WindowDefinition w = nearby.get(ThreadLocalRandom.current().nextInt(nearby.size()));
