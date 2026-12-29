@@ -149,6 +149,29 @@ public final class CompanionBrain {
             this.windowId = windowId;
         }
     }
+
+    /**
+     * World Ender (R71 EZ / R101 Normal & RIP) endgame carpet firing positions:
+     * 3 bots are randomly assigned non-repeating spots after completing their urgent refill,
+     * and immediately focus-fire the World Ender boss head upon spawn.
+     */
+    private enum WorldEnderSpot {
+        WEST("WE-W", -5.5, 72.06, 12.5),
+        NORTH("WE-N", 0.5, 72.06, 6.5),
+        SOUTH("WE-S", 0.5, 72.06, 18.5);
+
+        final String label;
+        final double x;
+        final double y;
+        final double z;
+
+        WorldEnderSpot(final String label, final double x, final double y, final double z) {
+            this.label = label;
+            this.x = x;
+            this.y = y;
+            this.z = z;
+        }
+    }
     private static final int BOOTH_START_ROUND = 40;
     private static final double BOOTH_APPROACH_X = 13.2;
     private static final double BOOTH_APPROACH_Y = 71.0;
@@ -199,6 +222,7 @@ public final class CompanionBrain {
     private final Map<UUID, BotReservation> powerUpReservations = new HashMap<>();
     private final Map<String, BotReservation> windowRepairReservations = new HashMap<>();
     private final Map<UUID, OpeningPost> openingPostAssignments = new HashMap<>();
+    private final Map<UUID, WorldEnderSpot> worldEnderSpotAssignments = new HashMap<>();
     private final Map<UUID, UUID> activeReviversByTarget = new HashMap<>();
     private UUID trackedSessionId;
     private UUID doorFundCarrierUuid;
@@ -411,6 +435,7 @@ public final class CompanionBrain {
         powerUpReservations.clear();
         windowRepairReservations.clear();
         openingPostAssignments.clear();
+        worldEnderSpotAssignments.clear();
         activeReviversByTarget.clear();
         trackedSessionId = null;
         doorFundCarrierUuid = null;
@@ -624,7 +649,11 @@ public final class CompanionBrain {
         final boolean instaKill = view.session() != null
                 && view.session().isPowerUpActive(PowerUpType.INSTA_KILL, now);
         final boolean coasterOpenNow = isDoorOpen(view, DOOR_ROLLER_COASTER);
+        final boolean worldEnderRound = isWorldEnderRound(view, round)
+                && (view.mapId() == null || "aa".equalsIgnoreCase(view.mapId()));
+        final boolean postWorldEnderRound = isPostWorldEnderRound(view, round);
         final boolean boothRound = handle.tier() == CompanionTier.EXTREME
+                && !worldEnderRound && !postWorldEnderRound
                 && isBoothDefenseRound(round)
                 && (view.mapId() == null || "aa".equalsIgnoreCase(view.mapId()));
         // Never allow any stale Power-Up chase to compete with R35+/booth tactics
@@ -681,8 +710,10 @@ public final class CompanionBrain {
         if (handle.tier() == CompanionTier.EXTREME
                 && (view.mapId() == null || "aa".equalsIgnoreCase(view.mapId()))
                 && isPreRoundRest(view)
-                && !boothRound
+                && !boothRound && !worldEnderRound && !postWorldEnderRound
                 && isBoothDefenseRound(round + 1)
+                && !isWorldEnderRound(view, round + 1)
+                && !isPostWorldEnderRound(view, round + 1)
                 && tryUrgentRefillAtParkEntrance(handle, bot, gp, view, now, round + 1,
                 "后期休整：补充弹药", "pre-booth rest refill", "pre-booth refilled -> booth")) {
             return;
@@ -696,6 +727,23 @@ public final class CompanionBrain {
         if (approachingRevive && now < handle.blockUntilMillis()) {
             handle.setBlockUntilMillis(0L);
             actions.clearActiveItem(bot);
+        }
+
+        // World Ender Endgame Round (R71 in EZ, R101 in Normal/RIP):
+        // Inherit R40+ sprint-jump ammo refill, then move to 3 random non-repeating carpet spots
+        // (-6 72 12 / 0 72 6 / 0 72 18) and immediately focus-fire the World Ender boss HEAD!
+        if (worldEnderRound) {
+            final boolean hasExplicitOrder = handle.has(CompanionAbility.FOLLOW_ORDERS)
+                    && handle.orderLocation() != null
+                    && bot.getWorld().equals(handle.orderLocation().getWorld());
+            if (!hasExplicitOrder && !approachingRevive) {
+                final LivingEntity weVis = selectPerceivedTarget(handle, bot, view, instaKill);
+                if (weVis != null) {
+                    handle.setLastSawTargetAtMillis(now);
+                }
+                tickWorldEnderRound(handle, bot, gp, view, now, round, weVis, holdFire);
+                return;
+            }
         }
 
         // ABSOLUTE HIGHEST PRIORITY on R40-R100 Booth Defense Rounds:
@@ -1366,6 +1414,128 @@ public final class CompanionBrain {
      * - R61..R100: X1, X4, X5, X6, X7, X8, X9, X0 (only X2/X3 are free-kite breather rounds).
      * - R101..R105: World Ender (pure GUNS) & Paper Old One -> no booth camp.
      */
+    private boolean isEasyDifficulty(final GameView view) {
+        return view != null && view.session() != null
+                && view.session().getDifficulty() == io.github.zombiesaa.core.session.GameDifficulty.EZ;
+    }
+
+    /** World Ender boss round: R71 in EZ mode, R101 in Normal/RIP mode. */
+    private boolean isWorldEnderRound(final GameView view, final int round) {
+        return isEasyDifficulty(view) ? (round == 71) : (round == 101);
+    }
+
+    /** Post-World-Ender cleanup rounds (R72+ EZ, R102+ Normal/RIP): no more refill, free patrol. */
+    private boolean isPostWorldEnderRound(final GameView view, final int round) {
+        return isEasyDifficulty(view) ? (round >= 72) : (round >= 102);
+    }
+
+    private WorldEnderSpot assignWorldEnderSpot(final Player bot) {
+        final WorldEnderSpot existing = worldEnderSpotAssignments.get(bot.getUniqueId());
+        if (existing != null) {
+            return existing;
+        }
+        final Set<WorldEnderSpot> taken = new HashSet<>(worldEnderSpotAssignments.values());
+        final List<WorldEnderSpot> order = new java.util.ArrayList<>(List.of(WorldEnderSpot.values()));
+        java.util.Collections.shuffle(order, ThreadLocalRandom.current());
+        WorldEnderSpot chosen = null;
+        for (final WorldEnderSpot candidate : order) {
+            if (!taken.contains(candidate)) {
+                chosen = candidate;
+                break;
+            }
+        }
+        if (chosen == null) {
+            chosen = order.get(0);
+        }
+        worldEnderSpotAssignments.put(bot.getUniqueId(), chosen);
+        return chosen;
+    }
+
+    private LivingEntity findLiveWorldEnder(final GameView view) {
+        if (view == null) {
+            return null;
+        }
+        for (final LivingEntity mob : view.liveZombies()) {
+            if (mob != null && mob.isValid() && !mob.isDead() && isWorldEnder(mob)) {
+                return mob;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * World Ender (R71 EZ / R101 Normal &amp; RIP) endgame controller:
+     * 1. Step off the R70/R100 booth ledge if still on it.
+     * 2. Inherit R40+ sprint-jump ammo refill at Park Entrance (-6.5, 71, 27.5).
+     * 3. Sprint-jump to one of the 3 randomly assigned non-repeating carpet spots
+     *    (-6 72 12 / 0 72 6 / 0 72 18).
+     * 4. Immediately focus-fire the World Ender boss HEAD in pure GUNS mode!
+     */
+    private void tickWorldEnderRound(final CompanionHandle handle, final Player bot,
+                                     final GamePlayer gp, final GameView view,
+                                     final long now, final int round,
+                                     final LivingEntity visibleTarget, final boolean holdFire) {
+        // Pure GUNS mode on World Ender: never turtle with Knife-Block
+        if (now < handle.blockUntilMillis() || bot.isHandRaised() || bot.isBlocking()) {
+            handle.setBlockUntilMillis(0L);
+            actions.clearActiveItem(bot);
+        }
+
+        // 0. If still on the R70/R100 y=73 booth ledge, step cleanly down through the trapdoor first
+        final Location curPos = bot.getLocation();
+        if (curPos.getY() >= 72.05 && curPos.getX() >= 13.8 && curPos.getX() <= 16.5
+                && curPos.getZ() >= 12.0 && curPos.getZ() <= 17.0) {
+            final Location exitTarget = Math.abs(curPos.getZ() - BOOTH_TRAPDOOR_Z) > 0.40
+                    ? new Location(bot.getWorld(), BOOTH_WALL_X, BOOTH_LEDGE_Y, BOOTH_TRAPDOOR_Z)
+                    : new Location(bot.getWorld(), 13.0, 71.0, BOOTH_TRAPDOOR_Z);
+            navigator.holdExactSpot(bot, exitTarget, movementSpeed(handle.tier()) * 0.95,
+                    false, false, 0, BOOTH_YAW, 0.0f, 300L);
+            handle.setLastAction("exit booth -> world ender");
+            return;
+        }
+        navigator.clearExactSpot(bot);
+
+        // 1. Pre-round sprint-jump ammo refill (inherited from R40+ high-threat rest refill)
+        final boolean preRest = isPreRoundRest(view);
+        if (preRest && shouldUrgentRefillNow(handle, bot, gp, view, now, round)
+                && tryUrgentRefillAtParkEntrance(handle, bot, gp, view, now, round,
+                "终局休整：补充弹药", "world ender refill", "refilled -> we spot")) {
+            return;
+        }
+
+        // 2. Move to assigned World Ender firing carpet spot
+        final WorldEnderSpot spot = assignWorldEnderSpot(bot);
+        final LivingEntity worldEnder = findLiveWorldEnder(view);
+        final Location spotLoc = new Location(bot.getWorld(), spot.x, spot.y, spot.z);
+        final double horizDist = Math.hypot(curPos.getX() - spot.x, curPos.getZ() - spot.z);
+        if (horizDist > 0.85) {
+            if (worldEnder == null) {
+                navigator.moveTowardUrgent(bot, spotLoc, 0.45, movementSpeed(handle.tier()), 0);
+            } else {
+                navigator.moveToward(bot, spotLoc, 0.55, movementSpeed(handle.tier()), 0,
+                        CompanionNavigator.NavPriority.CRITICAL);
+            }
+        } else {
+            navigator.brake(bot);
+        }
+
+        // 3. Immediately focus-fire World Ender boss HEAD upon spawn!
+        if (worldEnder != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
+            aimAndShoot(handle, bot, gp, view, worldEnder, now, true);
+            handle.setLastAction("focus world ender head (" + spot.label + ")");
+            return;
+        }
+        if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
+            aimAndShoot(handle, bot, gp, view, visibleTarget, now);
+            handle.setLastAction("we spot " + spot.label + " -> " + targetName(visibleTarget));
+            return;
+        }
+        if (horizDist <= 0.85) {
+            faceTarget(bot, new Location(bot.getWorld(), ARENA_CENTER_X, 75.0, ARENA_CENTER_Z));
+        }
+        handle.setLastAction("hold " + spot.label);
+    }
+
     private boolean isBoothDefenseRound(final int round) {
         if (round < BOOTH_START_ROUND || round > 100) {
             return false;
@@ -3086,6 +3256,10 @@ public final class CompanionBrain {
                                        final GamePlayer gp, final GameView view, final long now,
                                        final LivingEntity threat) {
         final int round = view == null ? 0 : view.round();
+        // R72+ (EZ) / R102+ (Normal/RIP): no more ammo refills — free patrol cleanup to finish!
+        if (isPostWorldEnderRound(view, round)) {
+            return false;
+        }
         final long refillCost = ammoRefillCost(round);
         if (!handle.has(CompanionAbility.AUTO_REFILL) || now < handle.nextRefillAtMillis()
                 || gp.getGold() < refillCost) {
@@ -4899,10 +5073,15 @@ public final class CompanionBrain {
         if (target == null || !target.isValid() || target.isDead()) {
             return false;
         }
-        final boolean preferHeadshot = handle.has(CompanionAbility.HEADSHOT)
-                && ThreadLocalRandom.current().nextDouble() < handle.tier().headshotBias();
-        final Location simulatedAim = CompanionShotSimulator.findBestAimPoint(
-                bot, target, 32.0, 0.35, preferHeadshot);
+        final boolean worldEnderTarget = isWorldEnder(target);
+        final boolean preferHeadshot = worldEnderTarget
+                || (handle.has(CompanionAbility.HEADSHOT)
+                && ThreadLocalRandom.current().nextDouble() < handle.tier().headshotBias());
+        Location simulatedAim = CompanionShotSimulator.findBestAimPoint(
+                bot, target, worldEnderTarget ? 48.0 : 32.0, 0.35, preferHeadshot);
+        if (simulatedAim == null && worldEnderTarget) {
+            simulatedAim = target.getEyeLocation();
+        }
         if (simulatedAim == null) {
             return false;
         }
