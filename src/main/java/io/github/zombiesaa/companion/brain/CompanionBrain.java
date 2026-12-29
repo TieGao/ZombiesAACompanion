@@ -259,6 +259,9 @@ public final class CompanionBrain {
     private UUID spreeDoorOpenerUuid;
     private UUID spreeRollerUuid;
     private UUID spreePickupRunnerUuid;
+    private UUID maxAmmoRunnerUuid;
+    private UUID maxAmmoTargetItemId;
+    private long maxAmmoDispatchUntilMillis;
     private boolean firstShoppingSpreeTriggered;
     private boolean sneakedThisTick;
     private int trackedWaveRound = -1;
@@ -525,6 +528,9 @@ public final class CompanionBrain {
         spreeDoorOpenerUuid = null;
         spreeRollerUuid = null;
         spreePickupRunnerUuid = null;
+        maxAmmoRunnerUuid = null;
+        maxAmmoTargetItemId = null;
+        maxAmmoDispatchUntilMillis = 0L;
         firstShoppingSpreeTriggered = false;
         trackedWaveRound = -1;
         ecoCalledOutRound = -1;
@@ -667,6 +673,7 @@ public final class CompanionBrain {
         }
         updateSquadRolesAndYielding(view, handles);
         updateShoppingSpreeRoles(view, handles, now);
+        updateMaxAmmoBoothRunner(view, handles, now);
 
         // Round >= 4 Door-Fund Yielding (Grandmaster WR tactic):
         // If Roller Coaster is still closed and NO live EXTREME companion has reached 1,500G yet,
@@ -2832,6 +2839,35 @@ public final class CompanionBrain {
                 handle.setLastAction("late cleanup hunt");
             }
             return;
+        }
+
+        // 2b. Dispatched Grandmaster Max Ammo (弹药满载) quick grab & return:
+        // Only the 1 randomly-assigned non-healer EXTREME runner sprints out to grab the Max Ammo
+        // drop (already verified cheaper than a Refill round-trip!) and immediately returns to booth.
+        if (handle.tier() == CompanionTier.EXTREME
+                && bot.getUniqueId().equals(maxAmmoRunnerUuid)
+                && maxAmmoTargetItemId != null
+                && now <= maxAmmoDispatchUntilMillis) {
+            final Entity rawItem = Bukkit.getEntity(maxAmmoTargetItemId);
+            if (rawItem instanceof Item maxAmmoDrop && maxAmmoDrop.isValid() && !maxAmmoDrop.isDead()
+                    && maxAmmoDrop.getWorld().equals(bot.getWorld())
+                    && selfHealthRatio >= 0.55) {
+                navigator.clearExactSpot(bot);
+                if (now < handle.blockUntilMillis() || bot.isHandRaised() || bot.isBlocking()) {
+                    handle.setBlockUntilMillis(0L);
+                    actions.clearActiveItem(bot);
+                }
+                navigator.moveTowardUrgent(bot, snapPowerUpTargetToFloor(maxAmmoDrop.getLocation()),
+                        0.45, movementSpeed(handle.tier()), 0);
+                setBotSneaking(bot, false);
+                announceStage(handle, bot, gp, view, now, "冲出拾取弹药满载");
+                handle.setLastAction("grab max ammo -> booth");
+                return;
+            }
+            // Picked up, despawned, or low HP -> clear dispatch and immediately return to booth!
+            maxAmmoRunnerUuid = null;
+            maxAmmoTargetItemId = null;
+            maxAmmoDispatchUntilMillis = 0L;
         }
 
         // 3. Core Park Entrance Booth Defense (X6/X8 Da Bomb two-phase OR climb onto y=73 & hold together!)
@@ -6898,6 +6934,142 @@ public final class CompanionBrain {
 
     private int findWeaponSlot(final Player bot, final WeaponType wanted) {
         return CompanionWeaponInventory.findWeaponSlot(actions, bot, wanted);
+    }
+
+    /**
+     * During R40-R100 booth defense rounds, scans for a dropped {@code MAX_AMMO} (弹药满载 / ARROW)
+     * Power-Up and compares its round-trip path + threat risk cost against the standard booth ->
+     * Park Entrance Ammo Refill round-trip cost. If worthwhile, dispatches ONE random live
+     * Grandmaster (EXTREME) runner (preferring non-Healer DPS bots!) to grab it and immediately
+     * sprint-jump back to the booth.
+     */
+    private void updateMaxAmmoBoothRunner(final GameView view,
+                                          final Collection<CompanionHandle> handles,
+                                          final long now) {
+        if (view == null || !view.active() || handles == null || handles.isEmpty()) {
+            maxAmmoRunnerUuid = null;
+            maxAmmoTargetItemId = null;
+            maxAmmoDispatchUntilMillis = 0L;
+            return;
+        }
+        final int round = view.round();
+        if (!isBoothDefenseRound(round) || isWorldEnderRound(view, round) || isPostWorldEnderRound(view, round)) {
+            maxAmmoRunnerUuid = null;
+            maxAmmoTargetItemId = null;
+            maxAmmoDispatchUntilMillis = 0L;
+            return;
+        }
+        // Keep active dispatch if the item is still valid and runner is alive & healthy
+        if (maxAmmoRunnerUuid != null && maxAmmoTargetItemId != null && now <= maxAmmoDispatchUntilMillis) {
+            final Entity raw = Bukkit.getEntity(maxAmmoTargetItemId);
+            final Player runner = Bukkit.getPlayer(maxAmmoRunnerUuid);
+            final GamePlayer runnerGp = view.player(maxAmmoRunnerUuid);
+            if (raw instanceof Item it && it.isValid() && !it.isDead()
+                    && runner != null && runner.isOnline()
+                    && runnerGp != null && !runnerGp.isDowned() && !runnerGp.isDead()) {
+                return;
+            }
+            maxAmmoRunnerUuid = null;
+            maxAmmoTargetItemId = null;
+            maxAmmoDispatchUntilMillis = 0L;
+        }
+        // Collect eligible live EXTREME runners (prefer non-Healer DPS; only use Healer if no DPS alive)
+        final List<Player> nonHealerRunners = new java.util.ArrayList<>();
+        final List<Player> healerRunners = new java.util.ArrayList<>();
+        boolean anyNeedsAmmo = isPreRoundRest(view);
+        org.bukkit.World arenaWorld = null;
+        for (final CompanionHandle h : handles) {
+            if (h.tier() != CompanionTier.EXTREME || !h.has(CompanionAbility.PICKUP_POWERUPS)
+                    || !h.has(CompanionAbility.LATE_GAME)) {
+                continue;
+            }
+            final Player bot = Bukkit.getPlayer(h.uuid());
+            final GamePlayer gp = view.player(h.uuid());
+            if (bot == null || !bot.isOnline() || gp == null || gp.isDowned() || gp.isDead()) {
+                continue;
+            }
+            arenaWorld = bot.getWorld();
+            if (needsAnyLateRefill(bot, gp) || findUrgentRefillSlot(bot, gp, round) >= 0) {
+                anyNeedsAmmo = true;
+            }
+            final org.bukkit.attribute.AttributeInstance maxAttr =
+                    bot.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH);
+            final double maxHp = maxAttr != null ? Math.max(1.0, maxAttr.getValue()) : 20.0;
+            if (bot.getHealth() / maxHp < 0.65) {
+                continue;
+            }
+            if (h.isSupportHealer()) {
+                healerRunners.add(bot);
+            } else {
+                nonHealerRunners.add(bot);
+            }
+        }
+        final List<Player> candidates = !nonHealerRunners.isEmpty() ? nonHealerRunners : healerRunners;
+        if (arenaWorld == null || candidates.isEmpty() || !anyNeedsAmmo) {
+            return;
+        }
+
+        final Location boothRef = new Location(arenaWorld, BOOTH_WALL_X, BOOTH_LEDGE_Y, BOOTH_SAFE_CORNER_Z);
+        final Location refillRef = new Location(arenaWorld, -6.5, 71.0, 27.5);
+        final double refillRoundTripCost = boothRef.distance(refillRef) * 2.0;
+
+        Item bestDrop = null;
+        double bestDropCost = Double.MAX_VALUE;
+        for (final Entity entity : arenaWorld.getNearbyEntities(boothRef, 30.0, 6.0, 30.0)) {
+            if (!(entity instanceof Item item) || !item.isValid() || item.isDead()
+                    || !actions.isPowerUpItem(item)
+                    || item.getItemStack().getType() != Material.ARROW) {
+                continue;
+            }
+            final Location dropLoc = item.getLocation();
+            final double roundTripDist = boothRef.distance(dropLoc) * 2.0;
+            // Risk penalty from live mobs near the drop or blocking the booth -> drop corridor
+            double riskPenalty = 0.0;
+            boolean lethalOnDrop = false;
+            final double segX = dropLoc.getX() - boothRef.getX();
+            final double segZ = dropLoc.getZ() - boothRef.getZ();
+            final double segLenSq = segX * segX + segZ * segZ;
+            for (final LivingEntity mob : view.liveZombies()) {
+                if (mob == null || !mob.isValid() || mob.isDead()
+                        || !mob.getWorld().equals(arenaWorld)) {
+                    continue;
+                }
+                final Location mLoc = mob.getLocation();
+                final double distDrop = mLoc.distance(dropLoc);
+                final boolean highThreat = isLateHighThreatMob(mob);
+                if (highThreat && distDrop <= 4.0 + mob.getWidth() * 0.5) {
+                    lethalOnDrop = true;
+                    break;
+                }
+                if (distDrop <= 6.5) {
+                    riskPenalty += highThreat ? 14.0 : 3.0;
+                } else if (segLenSq > 1.0) {
+                    final double t = Math.max(0.0, Math.min(1.0,
+                            ((mLoc.getX() - boothRef.getX()) * segX + (mLoc.getZ() - boothRef.getZ()) * segZ) / segLenSq));
+                    final double px = boothRef.getX() + segX * t;
+                    final double pz = boothRef.getZ() + segZ * t;
+                    if (Math.hypot(mLoc.getX() - px, mLoc.getZ() - pz) <= 3.2) {
+                        riskPenalty += highThreat ? 10.0 : 2.0;
+                    }
+                }
+            }
+            if (lethalOnDrop) {
+                continue;
+            }
+            final double totalCost = roundTripDist + riskPenalty;
+            // Ignore Max Ammo if its round-trip + risk cost is noticeably higher than a Refill round-trip!
+            if (totalCost <= refillRoundTripCost * 1.15 && totalCost < bestDropCost) {
+                bestDropCost = totalCost;
+                bestDrop = item;
+            }
+        }
+        if (bestDrop == null) {
+            return;
+        }
+        final Player chosenRunner = candidates.get(ThreadLocalRandom.current().nextInt(candidates.size()));
+        maxAmmoRunnerUuid = chosenRunner.getUniqueId();
+        maxAmmoTargetItemId = bestDrop.getUniqueId();
+        maxAmmoDispatchUntilMillis = now + 5_500L;
     }
 
     private void recordGrandmasterRefillActivity(final CompanionHandle handle, final long now) {
