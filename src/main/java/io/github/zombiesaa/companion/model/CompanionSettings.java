@@ -28,8 +28,8 @@ public final class CompanionSettings {
     private final List<CompanionSlotSettings> slots = new ArrayList<>(MAX_SLOTS);
 
     public CompanionSettings() {
-        slots.add(new CompanionSlotSettings(1, true, "AICompanion", CompanionTier.MID));
-        slots.add(new CompanionSlotSettings(2, false, "AICompanion2", CompanionTier.LOW));
+        slots.add(new CompanionSlotSettings(1, true, "AICompanion", CompanionTier.EXTREME));
+        slots.add(new CompanionSlotSettings(2, false, "AICompanion2", CompanionTier.MID));
         slots.add(new CompanionSlotSettings(3, false, "AICompanion3", CompanionTier.LOW));
     }
 

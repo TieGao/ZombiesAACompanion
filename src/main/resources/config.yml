@@ -29,9 +29,9 @@ companion:
       abilities: {}
     - enabled: false
       name: AICompanion2
-      tier: EXTREME
+      tier: MID
       abilities: {}
     - enabled: false
       name: AICompanion3
-      tier: EXTREME
+      tier: LOW
       abilities: {}

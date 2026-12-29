@@ -157,8 +157,9 @@ public final class CompanionMenu implements CompanionMenuProvider, Listener {
         }
 
         inv.setItem(PRESET_ALL_ON_SLOT, item(Material.LIME_DYE,
-                zh ? "一键全开（3 名陪玩）" : "Enable All (3 Companions)", NamedTextColor.GREEN,
-                List.of(line(zh ? "启用全部 3 个陪玩槽位。" : "Enable all 3 companion slots.", NamedTextColor.GRAY))));
+                zh ? "一键全开（1宗师+1熟练+1见习）" : "Enable All (1 GM + 1 Skilled + 1 Trainee)", NamedTextColor.GREEN,
+                List.of(line(zh ? "启用 3 名陪玩：#1 宗师 + #2 熟练 + #3 见习。"
+                        : "Enable 3 bots: #1 Grandmaster + #2 Skilled + #3 Trainee.", NamedTextColor.GRAY))));
         inv.setItem(PRESET_SOLO_GRANDMASTER_SLOT, item(Material.DIAMOND,
                 zh ? "推荐：1 名宗师陪玩" : "Preset: 1 Grandmaster", NamedTextColor.AQUA,
                 List.of(line(zh ? "仅启用 #1 宗师陪玩，关闭 #2/#3。"
@@ -360,7 +361,12 @@ public final class CompanionMenu implements CompanionMenuProvider, Listener {
                     return;
                 }
                 if (slot == PRESET_ALL_ON_SLOT) {
+                    final CompanionTier[] trioPreset = {
+                            CompanionTier.EXTREME, CompanionTier.MID, CompanionTier.LOW
+                    };
                     for (int s = 1; s <= 3; s++) {
+                        manager.settings().slot(s).setTier(trioPreset[s - 1]);
+                        manager.settings().slot(s).resetOverrides();
                         manager.setSlotEnabled(s, true, player);
                     }
                 } else if (slot == PRESET_SOLO_GRANDMASTER_SLOT) {

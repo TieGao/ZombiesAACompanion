@@ -72,6 +72,32 @@ public enum CompanionTier {
         return chinese ? this.chinese : english;
     }
 
+    public String shortTag(final boolean chinese) {
+        return switch (this) {
+            case LOW -> chinese ? "见习" : "Trainee";
+            case MID -> chinese ? "熟练" : "Skilled";
+            case HIGH -> chinese ? "精英" : "Elite";
+            case EXTREME -> chinese ? "宗师" : "GM";
+        };
+    }
+
+    public net.kyori.adventure.text.format.NamedTextColor tagColor() {
+        return switch (this) {
+            case LOW -> net.kyori.adventure.text.format.NamedTextColor.GRAY;
+            case MID -> net.kyori.adventure.text.format.NamedTextColor.AQUA;
+            case HIGH -> net.kyori.adventure.text.format.NamedTextColor.LIGHT_PURPLE;
+            case EXTREME -> net.kyori.adventure.text.format.NamedTextColor.RED;
+        };
+    }
+
+    public net.kyori.adventure.text.Component prefixComponent(final boolean chinese) {
+        final net.kyori.adventure.text.Component base = net.kyori.adventure.text.Component
+                .text("[" + shortTag(chinese) + "] ", tagColor());
+        return this == EXTREME
+                ? base.decorate(net.kyori.adventure.text.format.TextDecoration.BOLD)
+                : base;
+    }
+
     public double aimErrorDegrees() {
         return aimErrorDegrees;
     }

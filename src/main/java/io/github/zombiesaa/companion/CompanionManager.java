@@ -57,6 +57,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
     private UUID currentSessionId;
     private UUID currentOwnerId;
     private final List<Integer> sessionSkinOrder = new ArrayList<>();
+    private long lastPrefixSyncAtMillis;
 
     public CompanionManager(final ZombiesAACompanionPlugin plugin, final ZombiesAAApi api,
                             final CompanionContainer container, final CompanionSettings settings) {
@@ -225,6 +226,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
                 ownerId, slot.tier(), slot.effectiveAbilities());
         runtime.setNextDecisionAtMillis(System.currentTimeMillis() + slot.tier().reactionDelayMillis());
         active.put(slot.slot(), runtime);
+        applyCompanionPrefix(player, slot.tier());
         plugin.getLogger().info("[companion] spawned slot " + slot.slot() + " " + name
                 + " uuid=" + player.getUniqueId() + " tier=" + slot.tier().id());
         return player;
@@ -265,6 +267,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
                 player.setGravity(true);
                 player.setInvulnerable(false);
                 navigator.prepare(player);
+                applyCompanionPrefix(player, handle.tier());
             }
         }
         plugin.getLogger().info("[companion] session started " + currentSessionId
@@ -308,6 +311,11 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
             currentSessionId = view.sessionId();
         }
         if (view.phase() != GamePhase.RUNNING) {
+            final long prepNow = System.currentTimeMillis();
+            if (prepNow - lastPrefixSyncAtMillis >= 1_000L) {
+                lastPrefixSyncAtMillis = prepNow;
+                syncAllCompanionPrefixes();
+            }
             for (final CompanionHandle handle : active.values()) {
                 final Player player = Bukkit.getPlayer(handle.uuid());
                 if (player != null) {
@@ -327,6 +335,10 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
             return;
         }
         final long now = System.currentTimeMillis();
+        if (now - lastPrefixSyncAtMillis >= 1_000L) {
+            lastPrefixSyncAtMillis = now;
+            syncAllCompanionPrefixes();
+        }
         final List<Player> onlineCompanions = new ArrayList<>(active.size());
         for (final CompanionHandle handle : active.values()) {
             final Player p = Bukkit.getPlayer(handle.uuid());
@@ -581,6 +593,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
             if (handle != null) {
                 final Player player = Bukkit.getPlayer(handle.uuid());
                 if (player != null) {
+                    clearCompanionPrefix(player.getName());
                     api.actions().removeFromCurrentSession(player);
                 }
                 container.remove(handle.containerHandle());
@@ -597,6 +610,85 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         if (slot != null && handle != null) {
             handle.setTier(slot.tier());
             handle.setAbilities(slot.effectiveAbilities());
+            final Player bot = Bukkit.getPlayer(handle.uuid());
+            if (bot != null && bot.isOnline()) {
+                applyCompanionPrefix(bot, slot.tier());
+            }
+        }
+    }
+
+    private void syncAllCompanionPrefixes() {
+        for (final CompanionHandle handle : active.values()) {
+            final Player bot = Bukkit.getPlayer(handle.uuid());
+            if (bot != null && bot.isOnline()) {
+                applyCompanionPrefix(bot, handle.tier());
+            }
+        }
+    }
+
+    private void applyCompanionPrefix(final Player bot, final CompanionTier tier) {
+        if (bot == null || tier == null) {
+            return;
+        }
+        final Player refOwner = currentOwnerId != null ? Bukkit.getPlayer(currentOwnerId) : null;
+        final boolean zh = refOwner == null || TextLang.isChinese(LocalizedText.lang(refOwner));
+        final Component prefix = tier.prefixComponent(zh);
+        final String name = bot.getName();
+        // 1. Tab list display name
+        bot.playerListName(prefix.append(Component.text(name, NamedTextColor.WHITE)));
+        // 2. Overhead NameTag + Scoreboard team prefix across main scoreboard AND every player's sidebar scoreboard
+        final String teamName = "zc_tier_" + tier.id();
+        final java.util.Set<org.bukkit.scoreboard.Scoreboard> boards = new java.util.HashSet<>();
+        if (Bukkit.getScoreboardManager() != null) {
+            boards.add(Bukkit.getScoreboardManager().getMainScoreboard());
+        }
+        for (final Player viewer : Bukkit.getOnlinePlayers()) {
+            if (viewer != null && viewer.getScoreboard() != null) {
+                boards.add(viewer.getScoreboard());
+            }
+        }
+        for (final org.bukkit.scoreboard.Scoreboard board : boards) {
+            for (final CompanionTier t : CompanionTier.values()) {
+                if (t == tier) {
+                    continue;
+                }
+                final org.bukkit.scoreboard.Team other = board.getTeam("zc_tier_" + t.id());
+                if (other != null && other.hasEntry(name)) {
+                    other.removeEntry(name);
+                }
+            }
+            org.bukkit.scoreboard.Team team = board.getTeam(teamName);
+            if (team == null) {
+                team = board.registerNewTeam(teamName);
+            }
+            team.prefix(prefix);
+            team.color(NamedTextColor.WHITE);
+            if (!team.hasEntry(name)) {
+                team.addEntry(name);
+            }
+        }
+    }
+
+    private void clearCompanionPrefix(final String name) {
+        if (name == null || name.isBlank()) {
+            return;
+        }
+        final java.util.Set<org.bukkit.scoreboard.Scoreboard> boards = new java.util.HashSet<>();
+        if (Bukkit.getScoreboardManager() != null) {
+            boards.add(Bukkit.getScoreboardManager().getMainScoreboard());
+        }
+        for (final Player viewer : Bukkit.getOnlinePlayers()) {
+            if (viewer != null && viewer.getScoreboard() != null) {
+                boards.add(viewer.getScoreboard());
+            }
+        }
+        for (final org.bukkit.scoreboard.Scoreboard board : boards) {
+            for (final CompanionTier t : CompanionTier.values()) {
+                final org.bukkit.scoreboard.Team team = board.getTeam("zc_tier_" + t.id());
+                if (team != null && team.hasEntry(name)) {
+                    team.removeEntry(name);
+                }
+            }
         }
     }
 
