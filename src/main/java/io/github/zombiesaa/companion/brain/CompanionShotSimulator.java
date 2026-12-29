@@ -196,7 +196,9 @@ final class CompanionShotSimulator {
         // When a large Blob is half-stuck inside a wall, its center axis is occluded, so probe
         // all 4 horizontal corners + 4 face midpoints of its bounding box across multiple heights
         // to lock onto whichever protruding part is exposed!
-        if (target instanceof org.bukkit.entity.Slime || target.getWidth() >= 1.1) {
+        if (target instanceof org.bukkit.entity.Slime
+                || target instanceof org.bukkit.entity.MagmaCube
+                || target.getWidth() >= 1.1) {
             final double inset = Math.min(0.18, Math.min(box.getWidthX(), box.getWidthZ()) * 0.15);
             final double minX = box.getMinX() + inset;
             final double maxX = box.getMaxX() - inset;
