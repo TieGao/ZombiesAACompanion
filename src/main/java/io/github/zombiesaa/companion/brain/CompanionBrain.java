@@ -2092,7 +2092,7 @@ public final class CompanionBrain {
             if (now < handle.blockUntilMillis() || bot.isHandRaised() || bot.isBlocking()) {
                 actions.clearActiveItem(bot);
             }
-            shotsFired = fireBoothAtomicBurst(handle, bot, gp, view, shootTarget, now);
+            shotsFired = fireBoothAtomicBurst(handle, bot, gp, view, shootTarget, giantDps, now);
         }
         final boolean firedThisTick = shotsFired > 0;
 
@@ -2156,6 +2156,13 @@ public final class CompanionBrain {
     private int fireBoothAtomicBurst(final CompanionHandle handle, final Player bot,
                                      final GamePlayer gp, final GameView view,
                                      final LivingEntity primaryTarget, final long now) {
+        return fireBoothAtomicBurst(handle, bot, gp, view, primaryTarget, false, now);
+    }
+
+    private int fireBoothAtomicBurst(final CompanionHandle handle, final Player bot,
+                                     final GamePlayer gp, final GameView view,
+                                     final LivingEntity primaryTarget, final boolean giantDps,
+                                     final long now) {
         if (handle.has(CompanionAbility.AUTO_RELOAD) && now >= handle.nextReloadCheckAtMillis()) {
             for (int slot = 0; slot < 9; slot++) {
                 final WeaponType w = actions.weaponOf(bot.getInventory().getItem(slot));
@@ -2190,7 +2197,7 @@ public final class CompanionBrain {
                 break;
             }
             if (curTarget == null || !curTarget.isValid() || curTarget.isDead()) {
-                curTarget = selectBoothTarget(bot, view, false, false);
+                curTarget = selectBoothTarget(bot, view, false, giantDps);
                 if (curTarget == null) {
                     break;
                 }
@@ -2345,8 +2352,8 @@ public final class CompanionBrain {
             return pitch >= -32.0f;
         }
 
-        // Safe Corner (15.137, 73.0, 15.700): strictly [24.6°, 171.6°]
-        if (yaw < 24.6f || yaw > 171.6f) {
+        // Safe Corner (15.137, 73.0, 15.700): [24.6°, 171.6°] with ±4° margin for slot 2/3 z-offset
+        if (yaw < 20.6f || yaw > 175.6f) {
             return false;
         }
 

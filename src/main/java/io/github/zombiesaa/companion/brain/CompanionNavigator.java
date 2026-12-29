@@ -1059,7 +1059,9 @@ public final class CompanionNavigator {
         final boolean aimLocked = isAimLocked(id);
         final Vector lookDir = computeLookaheadDirection(player, paths.get(id), dir);
         final float yaw = smoothYaw(player, lookDir);
-        final float desiredMoveYaw = (float) Math.toDegrees(Math.atan2(-dir.getX(), dir.getZ()));
+        // Compute facingForward against the same pure-pursuit lookDir so corner turns never
+        // falsely kill sprint / sprint-jump when lookahead curves ahead of the immediate waypoint!
+        final float desiredMoveYaw = (float) Math.toDegrees(Math.atan2(-lookDir.getX(), lookDir.getZ()));
         final float activeYaw = aimLocked ? player.getLocation().getYaw() : yaw;
         float yawDiff = desiredMoveYaw - activeYaw;
         while (yawDiff > 180.0f) {
@@ -1068,7 +1070,7 @@ public final class CompanionNavigator {
         while (yawDiff < -180.0f) {
             yawDiff += 360.0f;
         }
-        final boolean facingForward = Math.abs(yawDiff) <= 30.0f;
+        final boolean facingForward = Math.abs(yawDiff) <= 45.0f;
         final boolean sprinting = facingForward && desiredSpeed >= 0.22 && (!isFinalWaypoint || horizDist > 1.35);
 
         boolean wantJump = pendingLipJump.remove(id);
