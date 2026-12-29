@@ -312,6 +312,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         }
         if (view.phase() != GamePhase.RUNNING) {
             final long prepNow = System.currentTimeMillis();
+            syncCompanionTabNames(view);
             if (prepNow - lastPrefixSyncAtMillis >= 1_000L) {
                 lastPrefixSyncAtMillis = prepNow;
                 syncAllCompanionPrefixes();
@@ -335,6 +336,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
             return;
         }
         final long now = System.currentTimeMillis();
+        syncCompanionTabNames(view);
         if (now - lastPrefixSyncAtMillis >= 1_000L) {
             lastPrefixSyncAtMillis = now;
             syncAllCompanionPrefixes();
@@ -626,6 +628,35 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         }
     }
 
+    /**
+     * Per-tick lightweight guard: if ZombiesAA's TabNameService rewrites the bot's
+     * playerListName without its tier prefix, immediately restore {@code [Tier] Name <kills>}
+     * (only sends a packet when the component actually differs).
+     */
+    private void syncCompanionTabNames(final GameView view) {
+        if (active.isEmpty()) {
+            return;
+        }
+        final Player refOwner = currentOwnerId != null ? Bukkit.getPlayer(currentOwnerId) : null;
+        final boolean zh = refOwner == null || TextLang.isChinese(LocalizedText.lang(refOwner));
+        final boolean showKills = view != null && view.active() && view.phase() != GamePhase.GAME_OVER;
+        for (final CompanionHandle handle : active.values()) {
+            final Player bot = Bukkit.getPlayer(handle.uuid());
+            if (bot == null || !bot.isOnline()) {
+                continue;
+            }
+            final Component prefix = handle.tier().prefixComponent(zh);
+            final GamePlayer gp = view != null ? view.player(handle.uuid()) : null;
+            Component desired = prefix.append(Component.text(bot.getName(), NamedTextColor.WHITE));
+            if (showKills && gp != null) {
+                desired = desired.append(Component.text(" " + gp.getKills(), NamedTextColor.GRAY));
+            }
+            if (!desired.equals(bot.playerListName())) {
+                bot.playerListName(desired);
+            }
+        }
+    }
+
     private void applyCompanionPrefix(final Player bot, final CompanionTier tier) {
         if (bot == null || tier == null) {
             return;
@@ -634,8 +665,16 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         final boolean zh = refOwner == null || TextLang.isChinese(LocalizedText.lang(refOwner));
         final Component prefix = tier.prefixComponent(zh);
         final String name = bot.getName();
-        // 1. Tab list display name
-        bot.playerListName(prefix.append(Component.text(name, NamedTextColor.WHITE)));
+        // 1. Tab list display name (preserving live kill count if in an active session)
+        final GameView view = api.game();
+        final GamePlayer gp = view != null && view.active() ? view.player(bot.getUniqueId()) : null;
+        Component tabName = prefix.append(Component.text(name, NamedTextColor.WHITE));
+        if (gp != null && view.phase() != GamePhase.GAME_OVER) {
+            tabName = tabName.append(Component.text(" " + gp.getKills(), NamedTextColor.GRAY));
+        }
+        if (!tabName.equals(bot.playerListName())) {
+            bot.playerListName(tabName);
+        }
         // 2. Overhead NameTag + Scoreboard team prefix across main scoreboard AND every player's sidebar scoreboard
         final String teamName = "zc_tier_" + tier.id();
         final java.util.Set<org.bukkit.scoreboard.Scoreboard> boards = new java.util.HashSet<>();
