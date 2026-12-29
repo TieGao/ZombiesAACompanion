@@ -208,9 +208,11 @@ public final class CompanionBrain {
         final boolean giantWarningActive = avoidGiantSpawns && isGiantWarningActive(view, round, now);
         final List<CompanionPathfinder.DangerZone> zones = new java.util.ArrayList<>();
 
-        // Permanent dead-end trap avoidance: Park Entrance front gate alcove (0, 71, -6)
-        // so bots never back into the narrow gate dead-end and get boxed in by Blobs/zombies!
-        if (view.mapId() == null || "aa".equalsIgnoreCase(view.mapId())) {
+        // Dead-end trap avoidance: Park Entrance front gate alcove (0, 71, -6)
+        // ONLY on Slime/Magma Blob rounds (round >= 10 with Blobs in wave or live) so early
+        // and non-Blob rounds can freely enter (0, 70, -10) to pick up Power-Ups and fight!
+        if ((view.mapId() == null || "aa".equalsIgnoreCase(view.mapId()))
+                && isBlobRound(view, round)) {
             zones.add(new CompanionPathfinder.DangerZone(0.0, 71.0, -6.0, 5.5, 110.0));
         }
 
@@ -302,6 +304,37 @@ public final class CompanionBrain {
             return false;
         }
         return GIANT_ROUNDS.contains(round);
+    }
+
+    /**
+     * True when the current round spawns Slime/Magma Blobs (or Mega Blob / Mega Magma)
+     * OR any live Slime/MagmaCube is currently present in the arena.
+     */
+    private boolean isBlobRound(final GameView view, final int round) {
+        if (view == null || round < 10) {
+            return false;
+        }
+        for (final LivingEntity mob : view.liveZombies()) {
+            if (mob != null && mob.isValid() && !mob.isDead()
+                    && (mob instanceof Slime || mob instanceof MagmaCube
+                    || mob.getType() == EntityType.SLIME || mob.getType() == EntityType.MAGMA_CUBE)) {
+                return true;
+            }
+        }
+        if (view.map() != null && view.session() != null) {
+            final RoundDefinition roundDef = view.map().round(round, view.session().getDifficulty()).orElse(null);
+            if (roundDef != null) {
+                for (final WaveDefinition wave : roundDef.waves()) {
+                    for (final ZombieKind kind : wave.zombies().keySet()) {
+                        if (kind == ZombieKind.BLOB || kind == ZombieKind.MAGMA_BLOB
+                                || kind == ZombieKind.MEGA_BLOB || kind == ZombieKind.MEGA_MAGMA) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     private boolean isNearAnyGiantSpawn(final Location loc, final GameView view, final double radius) {
@@ -3904,7 +3937,7 @@ public final class CompanionBrain {
                     || handle.isPowerUpAbandoned(item.getUniqueId())) {
                 continue;
             }
-            if (Math.abs(item.getLocation().getY() - bot.getLocation().getY()) > 2.5) {
+            if (Math.abs(item.getLocation().getY() - bot.getLocation().getY()) > 3.5) {
                 continue;
             }
             final double distSq = item.getLocation().distanceSquared(bot.getLocation());
@@ -3963,13 +3996,20 @@ public final class CompanionBrain {
                 continue;
             }
             final double dist = item.getLocation().distance(bot.getLocation());
-            if (dist > 28.0) {
+            if (dist > 34.0) {
                 continue;
             }
             final Material mat = item.getItemStack().getType();
             // Avoid trekking into the 3 outer areas just for a distant non-Spree Power-Up
             if (mat != Material.ENDER_CHEST && dist > 8.0
                     && CompanionNavigator.isInOuterArea(item.getLocation().getX(), item.getLocation().getZ())) {
+                continue;
+            }
+            // On Blob rounds only, skip non-Spree drops inside the front-gate dead-end alcove
+            // so bots don't fight the (0, 71, -6) Blob-trap DangerZone and get boxed in.
+            if (mat != Material.ENDER_CHEST
+                    && isBlobRound(view, view.round())
+                    && CompanionNavigator.isInEntranceGateAlcove(item.getLocation().getX(), item.getLocation().getZ())) {
                 continue;
             }
             // AiPlan rule: remember Bonus Gold, but wait until Double Gold is active or blinking (>= 23s)
