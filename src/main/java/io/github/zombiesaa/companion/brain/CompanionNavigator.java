@@ -1210,16 +1210,23 @@ public final class CompanionNavigator {
         }
         final double ux = dx / len;
         final double uz = dz / len;
-        // Perpendicular unit vector to check both left/right shoulders (0.26 margin prevents false rejections along curbs/slabs)
-        final double px = -uz * 0.26;
-        final double pz = ux * 0.26;
+        // Perpendicular unit vector with 0.40 shoulder margin (> 0.30 player half-width) so string-pulling
+        // NEVER clips protruding half=top stair counters (e.g. Rifle shelf at (-14, 71, 11..13))!
+        final double px = -uz * 0.40;
+        final double pz = ux * 0.40;
         final int y = a.y();
-        for (double d = 0.45; d < len; d += 0.45) {
+        for (double d = 0.30; d < len; d += 0.30) {
             final double sx = ax + ux * d;
             final double sz = az + uz * d;
-            if (!CompanionPathfinder.canStandAt(world, (int) Math.floor(sx), y, (int) Math.floor(sz), closedDoorBlocks)
+            final int cx = (int) Math.floor(sx);
+            final int cz = (int) Math.floor(sz);
+            if (!CompanionPathfinder.canStandAt(world, cx, y, cz, closedDoorBlocks)
                     || !CompanionPathfinder.canStandAt(world, (int) Math.floor(sx + px), y, (int) Math.floor(sz + pz), closedDoorBlocks)
                     || !CompanionPathfinder.canStandAt(world, (int) Math.floor(sx - px), y, (int) Math.floor(sz - pz), closedDoorBlocks)) {
+                return false;
+            }
+            // Never string-pull a clean A* detour back into hugging a half=top stair overhang
+            if (CompanionPathfinder.isAdjacentToOverhangingLip(world, cx, y, cz)) {
                 return false;
             }
             if (!urgent && !dangerZones.isEmpty()) {

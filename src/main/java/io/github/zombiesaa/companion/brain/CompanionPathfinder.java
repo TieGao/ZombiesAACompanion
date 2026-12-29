@@ -245,8 +245,9 @@ public final class CompanionPathfinder {
         if (canStandAt(world, nx, y, nz, blocked)) {
             final double nextSurface = surfaceY(world, nx, y, nz);
             if (nextSurface - current.surfaceY <= 0.62) {
+                final double overhangPenalty = isAdjacentToOverhangingLip(world, nx, y, nz) ? 14.0 : 0.0;
                 relax(nodes, open, closed, current, nx, y, nz, nextSurface,
-                        MoveType.TRAVERSE, WALK_ONE_BLOCK_COST,
+                        MoveType.TRAVERSE, WALK_ONE_BLOCK_COST + overhangPenalty,
                         allyOccupied, allyAdjacent, ctx.reservedTiles(), ctx.dangerZones(), gx, gy, gz);
                 return;
             }
@@ -321,8 +322,9 @@ public final class CompanionPathfinder {
         if (Math.abs(nextSurface - current.surfaceY) > 0.55) {
             return;
         }
+        final double overhangPenalty = isAdjacentToOverhangingLip(world, nx, y, nz) ? 14.0 : 0.0;
         relax(nodes, open, closed, current, nx, y, nz, nextSurface,
-                MoveType.DIAGONAL, WALK_ONE_BLOCK_COST * SQRT_2,
+                MoveType.DIAGONAL, WALK_ONE_BLOCK_COST * SQRT_2 + overhangPenalty,
                 allyOccupied, allyAdjacent, ctx.reservedTiles(), ctx.dangerZones(), gx, gy, gz);
     }
 
@@ -505,15 +507,23 @@ public final class CompanionPathfinder {
 
     /**
      * True for blocks with a 0.5-block hollow undercut at [y, y+0.5] and a solid lip at [y+0.5, y+1.0]
-     * (upside-down {@code half=top} stairs and {@code type=top} slabs). Jumping onto these from right
-     * beside them catches the player's hitbox under the lip and causes head-bonk stalls.
+     * (upside-down {@code half=top} stairs and {@code type=top} slabs). Jumping onto or rubbing against
+     * these catches the player's 0.6-wide hitbox under the lip and causes persistent stalls.
      */
-    private static boolean isOverhangingLipBlock(final World world, final int x, final int y, final int z) {
+    public static boolean isOverhangingLipBlock(final World world, final int x, final int y, final int z) {
         final BlockData data = world.getBlockAt(x, y, z).getBlockData();
         if (data instanceof Stairs stairs && stairs.getHalf() == Stairs.Half.TOP) {
             return true;
         }
         return data instanceof Slab slab && slab.getType() == Slab.Type.TOP;
+    }
+
+    /** True if any of the 4 cardinal neighbors at feet level {@code y} is an overhanging half=top stair / top slab. */
+    public static boolean isAdjacentToOverhangingLip(final World world, final int x, final int y, final int z) {
+        return isOverhangingLipBlock(world, x + 1, y, z)
+                || isOverhangingLipBlock(world, x - 1, y, z)
+                || isOverhangingLipBlock(world, x, y, z + 1)
+                || isOverhangingLipBlock(world, x, y, z - 1);
     }
 
     public static boolean canWalkOn(final World world, final int x, final int y, final int z,
