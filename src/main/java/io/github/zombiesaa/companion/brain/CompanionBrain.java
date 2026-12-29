@@ -206,6 +206,7 @@ public final class CompanionBrain {
     private UUID spreeDoorOpenerUuid;
     private UUID spreeRollerUuid;
     private UUID spreePickupRunnerUuid;
+    private boolean sneakedThisTick;
     private int trackedWaveRound = -1;
     private long roundStartedAtMillis;
     private long allRemainingSpawnedSinceMillis;
@@ -569,7 +570,7 @@ public final class CompanionBrain {
                      final GameView view, final long now) {
         if (bot == null || !bot.isOnline() || gp == null || gp.isDowned() || gp.isDead()) {
             if (bot != null) {
-                actions.setSneaking(bot, false);
+                setBotSneaking(bot, false);
                 navigator.brake(bot);
             }
             if (gp != null && gp.isDowned()) {
@@ -578,10 +579,26 @@ public final class CompanionBrain {
             return;
         }
         if (view.phase() != io.github.zombiesaa.core.session.GamePhase.RUNNING) {
-            actions.setSneaking(bot, false);
+            setBotSneaking(bot, false);
             navigator.brake(bot);
             return;
         }
+
+        // Leak-proof sneak management: any tick that does NOT explicitly call setBotSneaking(bot, true)
+        // (e.g. buying Shotgun, AutoDodge, Power-Up pickup, combat kiting, moving posts) automatically
+        // stands the bot back up in the finally block with zero crouch-pose flicker while repairing!
+        sneakedThisTick = false;
+        try {
+            tickDecision(handle, bot, gp, view, now);
+        } finally {
+            if (!sneakedThisTick && bot.isSneaking()) {
+                setBotSneaking(bot, false);
+            }
+        }
+    }
+
+    private void tickDecision(final CompanionHandle handle, final Player bot, final GamePlayer gp,
+                              final GameView view, final long now) {
 
         handle.setLastAction("idle");
         handle.observeKills(gp.getKills(), now);
@@ -625,7 +642,7 @@ public final class CompanionBrain {
                 ? nearestDownedWithin(bot, view, PASSIVE_REVIVE_RADIUS) : null;
         final boolean passiveReviving = adjacentDowned != null;
         if (passiveReviving) {
-            actions.setSneaking(bot, true);
+            setBotSneaking(bot, true);
         }
 
         // Pre-check close threats (including growing Blobs!) so survival ALWAYS takes priority
@@ -828,7 +845,7 @@ public final class CompanionBrain {
             final Location corpseLoc = downedLocation(bot, downed);
             final double distance = bot.getLocation().distance(corpseLoc);
             if (distance <= PASSIVE_REVIVE_RADIUS) {
-                actions.setSneaking(bot, true);
+                setBotSneaking(bot, true);
                 activeReviversByTarget.put(downed.getUniqueId(), bot.getUniqueId());
                 if (!boothRound) {
                     navigator.brake(bot);
@@ -861,7 +878,7 @@ public final class CompanionBrain {
                         navigator.moveToward(bot, corpseLoc, 1.8, movementSpeed(handle.tier()), 1,
                                 CompanionNavigator.NavPriority.CRITICAL);
                         if (!passiveReviving) {
-                            actions.setSneaking(bot, false);
+                            setBotSneaking(bot, false);
                         }
                         if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
                             aimAndShoot(handle, bot, gp, view, visibleTarget, now);
@@ -1967,7 +1984,7 @@ public final class CompanionBrain {
             yaw = BOOTH_YAW;
             pitch = BOOTH_PITCH;
         }
-        actions.setSneaking(bot, passiveReviving || wantSneakLean);
+        setBotSneaking(bot, passiveReviving || wantSneakLean);
         final double moveScale = wantSneakLean ? 0.65 : (slidingAlongWall ? 1.0 : 0.85);
         navigator.holdExactSpot(bot, target, movementSpeed(handle.tier()) * moveScale,
                 jumpIfLow, braceWallX, braceCornerZ, yaw, pitch, 350L);
@@ -2144,7 +2161,7 @@ public final class CompanionBrain {
                 handle.setBlockUntilMillis(0L);
                 actions.clearActiveItem(bot);
             }
-            actions.setSneaking(bot, passiveReviving);
+            setBotSneaking(bot, passiveReviving);
             announceStage(handle, bot, gp, view, now, "掉下亭子：原地切枪等救援");
 
             final Location reviveAnchor = fallenBoothTeammateAnchor(bot, view);
@@ -2174,7 +2191,7 @@ public final class CompanionBrain {
                 actions.clearActiveItem(bot);
             }
             if (!passiveReviving && bot.isSneaking()) {
-                actions.setSneaking(bot, false);
+                setBotSneaking(bot, false);
             }
             announceStage(handle, bot, gp, view, now,
                     bombWave1 ? "后期战术：活板门清第1波" : "后期战术：进亭子防守");
@@ -4147,6 +4164,9 @@ public final class CompanionBrain {
     }
 
     private void setBotSneaking(final Player bot, final boolean sneaking) {
+        if (sneaking) {
+            sneakedThisTick = true;
+        }
         actions.setSneaking(bot, sneaking);
         ServerPlayerInput.syncSneakPose(bot);
     }
