@@ -1224,7 +1224,7 @@ public final class CompanionBrain {
 
         // 6a. Giant-round spawn-point evacuation (EXTREME / HIGH only — MID & LOW don't know Giant spawns or RC refuge!):
         final double giantEvacRadius = giantWarningNow ? 12.5 : 10.5;
-        final boolean centerFlooded = isCenterFloodedByBlobs(view);
+        final boolean centerFlooded = isBlobDangerNearby(bot, view);
         if (knowsArenaSpots && shouldAvoidGiantSpawns(view, round)
                 && isNearAnyGiantSpawn(bot.getLocation(), view, giantEvacRadius)) {
             final Location safeAnchor = (coasterOpenNow && (centerFlooded || hasAnyLiveGiant(view)))
@@ -1648,27 +1648,38 @@ public final class CompanionBrain {
         return count;
     }
 
-    /** True when Slime/Magma Blobs are flooding the Park Entrance plaza. */
-    private boolean isCenterFloodedByBlobs(final GameView view) {
-        if (view == null || view.liveZombies().isEmpty()) {
+    /**
+     * True when Slime/Magma Blobs are crowding around the bot's own local vicinity (within 14m)
+     * rather than counting Blobs across the entire map — so a Grandmaster bot in Roller Coaster
+     * steps out to farm grown Blobs and earn eco gold as soon as its own surroundings are clear!
+     */
+    private boolean isBlobDangerNearby(final Player bot, final GameView view) {
+        if (bot == null || view == null || view.liveZombies().isEmpty()) {
             return false;
         }
-        int blobsInPlaza = 0;
-        int largeBlobsInPlaza = 0;
+        final Location self = bot.getLocation();
+        int nearbyBlobs = 0;
+        int nearbyLargeBlobs = 0;
+        int veryCloseLargeBlobs = 0;
         for (final LivingEntity mob : view.liveZombies()) {
-            if (mob == null || !mob.isValid() || mob.isDead() || !isCubeBlob(mob)) {
+            if (mob == null || !mob.isValid() || mob.isDead()
+                    || !mob.getWorld().equals(self.getWorld()) || !isCubeBlob(mob)) {
                 continue;
             }
-            final double x = mob.getLocation().getX();
-            final double z = mob.getLocation().getZ();
-            if (!CompanionNavigator.isInOuterArea(x, z)) {
-                blobsInPlaza++;
+            final double dist = Math.hypot(
+                    mob.getLocation().getX() - self.getX(),
+                    mob.getLocation().getZ() - self.getZ());
+            if (dist <= 14.0) {
+                nearbyBlobs++;
                 if (mob.getWidth() >= 1.8) {
-                    largeBlobsInPlaza++;
+                    nearbyLargeBlobs++;
+                    if (dist <= 8.5) {
+                        veryCloseLargeBlobs++;
+                    }
                 }
             }
         }
-        return blobsInPlaza >= 4 || largeBlobsInPlaza >= 2;
+        return nearbyBlobs >= 4 || nearbyLargeBlobs >= 2 || veryCloseLargeBlobs >= 1;
     }
 
     private boolean hasAnyLiveGiant(final GameView view) {
