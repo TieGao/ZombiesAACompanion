@@ -589,7 +589,7 @@ public final class CompanionBrain {
         // Record which downed players already have a companion actively sneaking right beside them
         grandmasterUuids.clear();
         for (final CompanionHandle handle : handles) {
-            if (handle.tier() == CompanionTier.EXTREME) {
+            if (handle.tier() == CompanionTier.EXTREME || handle.tier() == CompanionTier.HIGH) {
                 grandmasterUuids.add(handle.uuid());
             }
             final Player bot = Bukkit.getPlayer(handle.uuid());
