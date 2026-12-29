@@ -232,6 +232,7 @@ public final class CompanionBrain {
     private final Map<UUID, OpeningPost> openingPostAssignments = new HashMap<>();
     private final Map<UUID, WorldEnderSpot> worldEnderSpotAssignments = new HashMap<>();
     private final Map<UUID, Integer> giantPreAimAssignments = new HashMap<>();
+    private final Map<UUID, String> traineeWindowClaims = new HashMap<>();
     private final Map<UUID, UUID> activeReviversByTarget = new HashMap<>();
     private final Map<UUID, BotReservation> handsFreeRevivesByTarget = new HashMap<>();
     // Trainee (LOW) & Skilled (MID) imitation tracking: observe purchases, chest rolls, Zapper pulls, and window repairs
@@ -466,6 +467,7 @@ public final class CompanionBrain {
         openingPostAssignments.clear();
         worldEnderSpotAssignments.clear();
         giantPreAimAssignments.clear();
+        traineeWindowClaims.clear();
         activeReviversByTarget.clear();
         handsFreeRevivesByTarget.clear();
         observedArmorOrderByPlayer.clear();
@@ -4818,45 +4820,45 @@ public final class CompanionBrain {
         final double spd = movementSpeed(handle, now);
         final boolean randJump = handle.randomSprintJumpActive(now);
 
-        // 1. Witnessed window-repair imitation (only if saw someone repair within 14m recently!)
+        // 1. Witnessed window-repair imitation: inspired by seeing someone repair nearby, pick a
+        //    DIFFERENT nearby unlocked window (<= 16m) that is NOT used by any Grandmaster/Elite
+        //    opening post or another Trainee, so Trainees never crowd or disrupt Grandmaster posts!
         if (handle.traineeWatchedWindowId() == null
                 && recentWindowRepairId != null
                 && (now - recentWindowRepairAtMillis) <= 10_000L
                 && !bot.getUniqueId().equals(recentWindowRepairerUuid)) {
-            final WindowDefinition witnessed = findWindowById(view, recentWindowRepairId);
-            if (witnessed != null && isWindowAreaUnlocked(view, witnessed.area())) {
-                final Location trig = blockCenter(bot, witnessed.trigger());
-                if (bot.getLocation().distanceSquared(trig) <= 14.0 * 14.0) {
-                    // Squat at this witnessed window for 12-26s (sometimes gets bored early)
-                    final long holdMs = 12_000L + ThreadLocalRandom.current().nextLong(14_000L);
-                    handle.setTraineeWatchedWindow(witnessed.id(), now + holdMs);
-                }
+            final WindowDefinition picked = pickUnclaimedNearbyWindowForTrainee(bot, view, now);
+            if (picked != null) {
+                final long holdMs = 12_000L + ThreadLocalRandom.current().nextLong(14_000L);
+                handle.setTraineeWatchedWindow(picked.id(), now + holdMs);
+                traineeWindowClaims.put(bot.getUniqueId(), picked.id());
             }
         }
         if (handle.traineeWatchedWindowId() != null) {
-            if (now > handle.traineeWatchedWindowUntilMillis()
-                    || hasAnyThreatWithinEdge(bot, view, 4.5)) {
+            final WindowDefinition win = findWindowById(view, handle.traineeWatchedWindowId());
+            final boolean crowdedByHighTier = win != null
+                    && isWindowOccupiedByHighTierOrAlly(bot, view, win, now);
+            if (win == null
+                    || now > handle.traineeWatchedWindowUntilMillis()
+                    || hasAnyThreatWithinEdge(bot, view, 4.5)
+                    || crowdedByHighTier) {
                 handle.clearTraineeWatchedWindow();
+                traineeWindowClaims.remove(bot.getUniqueId());
             } else {
-                final WindowDefinition win = findWindowById(view, handle.traineeWatchedWindowId());
-                if (win == null) {
-                    handle.clearTraineeWatchedWindow();
+                final Location trig = blockCenter(bot, win.trigger());
+                final double horiz = Math.hypot(
+                        bot.getLocation().getX() - trig.getX(),
+                        bot.getLocation().getZ() - trig.getZ());
+                if (horiz > 1.45) {
+                    navigator.moveToward(bot, trig, 0.75, spd, 0, randJump,
+                            CompanionNavigator.NavPriority.IDLE);
+                    setBotSneaking(bot, passiveReviving);
                 } else {
-                    final Location trig = blockCenter(bot, win.trigger());
-                    final double horiz = Math.hypot(
-                            bot.getLocation().getX() - trig.getX(),
-                            bot.getLocation().getZ() - trig.getZ());
-                    if (horiz > 1.45) {
-                        navigator.moveToward(bot, trig, 0.75, spd, 0, randJump,
-                                CompanionNavigator.NavPriority.IDLE);
-                        setBotSneaking(bot, passiveReviving);
-                    } else {
-                        navigator.brake(bot);
-                        setBotSneaking(bot, true);
-                    }
-                    handle.setLastAction("trainee squat window");
-                    return true;
+                    navigator.brake(bot);
+                    setBotSneaking(bot, true);
                 }
+                handle.setLastAction("trainee squat window");
+                return true;
             }
         }
 
@@ -4918,6 +4920,70 @@ public final class CompanionBrain {
                     CompanionNavigator.NavPriority.IDLE);
             handle.setLastAction("trainee wander");
             return true;
+        }
+        return false;
+    }
+
+    private WindowDefinition pickUnclaimedNearbyWindowForTrainee(final Player bot,
+                                                                 final GameView view,
+                                                                 final long now) {
+        if (view == null || view.map() == null || bot == null) {
+            return null;
+        }
+        final List<WindowDefinition> candidates = new java.util.ArrayList<>();
+        for (final WindowDefinition w : view.map().windows()) {
+            if (w == null || !isWindowAreaUnlocked(view, w.area())) {
+                continue;
+            }
+            if (w.id().equalsIgnoreCase(recentWindowRepairId)) {
+                continue; // Never pile onto the exact window someone else is already repairing!
+            }
+            final Location trig = blockCenter(bot, w.trigger());
+            if (!bot.getWorld().equals(trig.getWorld())
+                    || bot.getLocation().distanceSquared(trig) > 16.0 * 16.0) {
+                continue;
+            }
+            if (isWindowOccupiedByHighTierOrAlly(bot, view, w, now)) {
+                continue;
+            }
+            candidates.add(w);
+        }
+        if (candidates.isEmpty()) {
+            return null;
+        }
+        return candidates.get(ThreadLocalRandom.current().nextInt(candidates.size()));
+    }
+
+    private boolean isWindowOccupiedByHighTierOrAlly(final Player self, final GameView view,
+                                                    final WindowDefinition w, final long now) {
+        // 1. Never take any window assigned as a Grandmaster/Elite opening post
+        if (!firstShoppingSpreeTriggered) {
+            for (final OpeningPost post : openingPostAssignments.values()) {
+                if (post.windowId.equalsIgnoreCase(w.id())) {
+                    return true;
+                }
+            }
+        }
+        // 2. Never take a window already reserved for repair by another bot
+        final BotReservation res = windowRepairReservations.get(w.id());
+        if (res != null && now <= res.untilMillis && !res.botId.equals(self.getUniqueId())) {
+            return true;
+        }
+        // 3. Never duplicate another Trainee's claimed window
+        for (final Map.Entry<UUID, String> e : traineeWindowClaims.entrySet()) {
+            if (!e.getKey().equals(self.getUniqueId()) && w.id().equalsIgnoreCase(e.getValue())) {
+                return true;
+            }
+        }
+        // 4. Never crowd a window where another player/bot is already standing right beside it (<= 3.2m)
+        final Location trig = blockCenter(self, w.trigger());
+        for (final Player other : view.onlinePlayers()) {
+            if (other != null && other.isOnline()
+                    && !other.getUniqueId().equals(self.getUniqueId())
+                    && other.getWorld().equals(trig.getWorld())
+                    && other.getLocation().distanceSquared(trig) <= 3.2 * 3.2) {
+                return true;
+            }
         }
         return false;
     }
