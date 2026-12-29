@@ -57,6 +57,8 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
     private UUID currentSessionId;
     private UUID currentOwnerId;
     private final List<Integer> sessionSkinOrder = new ArrayList<>();
+    private final Map<CompanionTier, List<String>> sessionTierNameOrders =
+            new java.util.EnumMap<>(CompanionTier.class);
     private long lastPrefixSyncAtMillis;
 
     public CompanionManager(final ZombiesAACompanionPlugin plugin, final ZombiesAAApi api,
@@ -192,7 +194,8 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
             active.remove(slot.slot());
             container.remove(existing.containerHandle());
         }
-        String name = slot.name();
+        String name = resolveTierName(slot.slot(), slot.tier());
+        slot.setName(name);
         if (Bukkit.getPlayerExact(name) != null) {
             final String fallback = name + slot.slot();
             if (Bukkit.getPlayerExact(fallback) != null) {
@@ -200,6 +203,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
                 return null;
             }
             name = fallback;
+            slot.setName(name);
         }
         final Location at = spawn.clone().add((slot.slot() - 2) * 2.2, 0.0, 1.2 + (slot.slot() % 2) * 1.2);
         final Object handle = container.spawn(name, at);
@@ -230,6 +234,32 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         plugin.getLogger().info("[companion] spawned slot " + slot.slot() + " " + name
                 + " uuid=" + player.getUniqueId() + " tier=" + slot.tier().id());
         return player;
+    }
+
+    private String resolveTierName(final int slot, final CompanionTier tier) {
+        final CompanionTier effectiveTier = tier == null ? CompanionTier.EXTREME : tier;
+        final List<String> pool = effectiveTier.namePool();
+        if (!effectiveTier.shuffleNames()) {
+            // EXTREME (Alpha/Beta/Gamma) & HIGH (Veteran/Vanguard/Striker) strictly follow slot #1..#3
+            return pool.get(Math.floorMod(slot - 1, pool.size()));
+        }
+        // MID (Challenger/Contender/Hunter) & LOW (Rookie/Beginner/Newbie) use a shuffled non-repeating order
+        if (active.isEmpty()) {
+            sessionTierNameOrders.clear();
+        }
+        final List<String> order = sessionTierNameOrders.computeIfAbsent(effectiveTier, t -> {
+            final List<String> copy = new ArrayList<>(t.namePool());
+            java.util.Collections.shuffle(copy, java.util.concurrent.ThreadLocalRandom.current());
+            return copy;
+        });
+        final int startIdx = Math.floorMod(slot - 1, order.size());
+        for (int offset = 0; offset < order.size(); offset++) {
+            final String candidate = order.get((startIdx + offset) % order.size());
+            if (Bukkit.getPlayerExact(candidate) == null) {
+                return candidate;
+            }
+        }
+        return order.get(startIdx);
     }
 
     private void applyTierSkin(final Player player, final int slot, final CompanionTier tier) {
@@ -623,17 +653,40 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
 
     public void syncSlot(final int slotNumber) {
         final CompanionSlotSettings slot = settings.slot(slotNumber);
+        if (slot == null) {
+            return;
+        }
         final CompanionHandle handle = active.get(slotNumber);
-        if (slot != null && handle != null) {
-            final CompanionTier previousTier = handle.tier();
-            handle.setTier(slot.tier());
-            handle.setAbilities(slot.effectiveAbilities());
-            final Player bot = Bukkit.getPlayer(handle.uuid());
-            if (bot != null && bot.isOnline()) {
-                applyCompanionPrefix(bot, slot.tier());
-                if ((previousTier == CompanionTier.EXTREME) != (slot.tier() == CompanionTier.EXTREME)) {
-                    applyTierSkin(bot, slotNumber, slot.tier());
-                }
+        if (handle == null) {
+            slot.setName(resolveTierName(slotNumber, slot.tier()));
+            return;
+        }
+        final CompanionTier previousTier = handle.tier();
+        handle.setTier(slot.tier());
+        handle.setAbilities(slot.effectiveAbilities());
+        final Player bot = Bukkit.getPlayer(handle.uuid());
+        final GameView view = api.game();
+        if (previousTier != slot.tier() && view != null && view.active()
+                && view.phase() == GamePhase.COUNTDOWN) {
+            // Respawn in place during countdown so the bot's username, prefix, and skin all match the new tier
+            final Location respawnAt = (bot != null && bot.isOnline()) ? bot.getLocation().clone() : view.spawn();
+            active.remove(slotNumber);
+            if (bot != null) {
+                clearCompanionPrefix(bot.getName());
+                api.actions().removeFromCurrentSession(bot);
+            }
+            container.remove(handle.containerHandle());
+            navigator.forget(handle.uuid());
+            final Player respawned = spawnSlot(slot, respawnAt != null ? respawnAt : view.spawn(), currentOwnerId);
+            if (respawned != null) {
+                api.actions().joinCurrentSession(respawned);
+            }
+            return;
+        }
+        if (bot != null && bot.isOnline()) {
+            applyCompanionPrefix(bot, slot.tier());
+            if ((previousTier == CompanionTier.EXTREME) != (slot.tier() == CompanionTier.EXTREME)) {
+                applyTierSkin(bot, slotNumber, slot.tier());
             }
         }
     }

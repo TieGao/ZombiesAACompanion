@@ -24,14 +24,14 @@ companion:
   allow-solo-normal: false
   slots:
     - enabled: true
-      name: AICompanion
+      name: Alpha
       tier: EXTREME
       abilities: {}
     - enabled: false
-      name: AICompanion2
+      name: Challenger
       tier: MID
       abilities: {}
     - enabled: false
-      name: AICompanion3
+      name: Rookie
       tier: LOW
       abilities: {}

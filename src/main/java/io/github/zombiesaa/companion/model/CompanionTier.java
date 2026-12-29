@@ -81,6 +81,26 @@ public enum CompanionTier {
         };
     }
 
+    /** 3-slot name pool for this tier (EXTREME/HIGH ordered by slot #1..#3; MID/LOW shuffled). */
+    public java.util.List<String> namePool() {
+        return switch (this) {
+            case EXTREME -> java.util.List.of("Alpha", "Beta", "Gamma");
+            case HIGH -> java.util.List.of("Veteran", "Vanguard", "Striker");
+            case MID -> java.util.List.of("Challenger", "Contender", "Hunter");
+            case LOW -> java.util.List.of("Rookie", "Beginner", "Newbie");
+        };
+    }
+
+    /** Whether names in {@link #namePool()} should be shuffled (MID/LOW) rather than slot-ordered (EXTREME/HIGH). */
+    public boolean shuffleNames() {
+        return this == MID || this == LOW;
+    }
+
+    public String defaultNameForSlot(final int slotNumber) {
+        final java.util.List<String> pool = namePool();
+        return pool.get(Math.floorMod(slotNumber - 1, pool.size()));
+    }
+
     public net.kyori.adventure.text.format.NamedTextColor tagColor() {
         return switch (this) {
             case LOW -> net.kyori.adventure.text.format.NamedTextColor.GRAY;
