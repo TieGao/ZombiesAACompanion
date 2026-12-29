@@ -84,7 +84,7 @@ public enum CompanionTier {
     /** 3-slot name pool for this tier (EXTREME/HIGH ordered by slot #1..#3; MID/LOW shuffled). */
     public java.util.List<String> namePool() {
         return switch (this) {
-            case EXTREME -> java.util.List.of("Alpha", "Beta", "Gamma");
+            case EXTREME -> java.util.List.of("Alpha", "Delta", "Epsilon");
             case HIGH -> java.util.List.of("Veteran", "Vanguard", "Striker");
             case MID -> java.util.List.of("Challenger", "Contender", "Hunter");
             case LOW -> java.util.List.of("Rookie", "Beginner", "Newbie");
