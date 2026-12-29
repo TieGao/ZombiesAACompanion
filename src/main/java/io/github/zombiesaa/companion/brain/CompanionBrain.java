@@ -272,6 +272,8 @@ public final class CompanionBrain {
     private long grandmasterRefillActiveUntilMillis;
     private final Map<UUID, TraineeRefillFollowState> traineeRefillFollows = new HashMap<>();
     private final Map<UUID, MidRefillFollowState> midRefillFollows = new HashMap<>();
+    private final Map<String, Integer> lastWindowBrokenBoards = new HashMap<>();
+    private final Map<String, Long> recentWindowBreakAtMillis = new HashMap<>();
 
     private static final double MID_BOOTH_TRAPDOOR_X = 14.50;
     private static final double MID_BOOTH_TRAPDOOR_Y = 72.19;
@@ -542,6 +544,8 @@ public final class CompanionBrain {
         grandmasterRefillActiveUntilMillis = 0L;
         traineeRefillFollows.clear();
         midRefillFollows.clear();
+        lastWindowBrokenBoards.clear();
+        recentWindowBreakAtMillis.clear();
         roundStartedAtMillis = 0L;
         allRemainingSpawnedSinceMillis = 0L;
         sawLiveZombieInTrackedRound = false;
@@ -676,6 +680,7 @@ public final class CompanionBrain {
         updateSquadRolesAndYielding(view, handles);
         updateShoppingSpreeRoles(view, handles, now);
         updateMaxAmmoBoothRunner(view, handles, now);
+        observeWindowBreakSounds(view, now);
 
         // Round >= 4 Door-Fund Yielding (Grandmaster WR tactic):
         // If Roller Coaster is still closed and NO live EXTREME companion has reached 1,500G yet,
@@ -1423,6 +1428,19 @@ public final class CompanionBrain {
                     smoothTurnToAngles(bot, post.yaw, post.pitch, 10.0f);
                     handle.setLastAction("hold post " + post.label);
                 }
+                return;
+            }
+        }
+
+        // 6a-window-sound. EXTREME (24m) / HIGH (16m) window-break sound reaction:
+        // When a zombie breaks a wooden window board within hearing range (and visible LOS),
+        // immediately snap/turn toward that window and shoot any zombie peeking/breaking through!
+        if ((handle.tier() == CompanionTier.EXTREME || handle.tier() == CompanionTier.HIGH)
+                && !giantWarningNow && !boothRound && !worldEnderRound && !survivalThreatened
+                && visibleTarget == null && !holdFire && handle.has(CompanionAbility.SHOOT)
+                && !navigator.isSprintJumping(bot)) {
+            if (tryReactToWindowBreakSound(handle, bot, gp, view, now)) {
+                handle.setLastAction("react window break sound");
                 return;
             }
         }
@@ -6492,6 +6510,84 @@ public final class CompanionBrain {
             }
         }
         return false;
+    }
+
+    /** Tracks per-window broken board increments so EXTREME/HIGH bots react to wood-break sounds. */
+    private void observeWindowBreakSounds(final GameView view, final long now) {
+        if (view == null || !view.active() || view.map() == null || view.session() == null) {
+            lastWindowBrokenBoards.clear();
+            recentWindowBreakAtMillis.clear();
+            return;
+        }
+        recentWindowBreakAtMillis.entrySet().removeIf(e -> now - e.getValue() > 3_200L);
+        for (final WindowDefinition w : view.map().windows()) {
+            final int broken = view.session().getBrokenBoards(w.id());
+            final Integer prev = lastWindowBrokenBoards.put(w.id(), broken);
+            if (prev != null && broken > prev) {
+                recentWindowBreakAtMillis.put(w.id(), now);
+            }
+        }
+    }
+
+    /**
+     * EXTREME (24m) / HIGH (16m) reaction to hearing a window board break: turns head toward the
+     * nearest visible breaking window and immediately opens fire on any zombie at that window.
+     */
+    private boolean tryReactToWindowBreakSound(final CompanionHandle handle, final Player bot,
+                                               final GamePlayer gp, final GameView view,
+                                               final long now) {
+        if (view == null || view.map() == null || recentWindowBreakAtMillis.isEmpty()) {
+            return false;
+        }
+        final double hearRadius = handle.tier() == CompanionTier.EXTREME ? 24.0 : 16.0;
+        final double hearRadiusSq = hearRadius * hearRadius;
+        final Location botLoc = bot.getLocation();
+        WindowDefinition bestWin = null;
+        double bestDistSq = hearRadiusSq;
+        for (final Map.Entry<String, Long> entry : recentWindowBreakAtMillis.entrySet()) {
+            if (now - entry.getValue() > 2_800L) {
+                continue;
+            }
+            final WindowDefinition w = findWindowById(view, entry.getKey());
+            if (w == null) {
+                continue;
+            }
+            final Location winLoc = blockCenter(bot, w.trigger()).add(0.0, 1.0, 0.0);
+            final double distSq = botLoc.distanceSquared(winLoc);
+            if (distSq <= bestDistSq && hasWindowSightline(bot, winLoc)) {
+                bestDistSq = distSq;
+                bestWin = w;
+            }
+        }
+        if (bestWin == null) {
+            return false;
+        }
+        final Location winAim = blockCenter(bot, bestWin.trigger()).add(0.0, 1.1, 0.0);
+        // Find any live zombie right at/behind this breaking window and fire immediately!
+        LivingEntity windowZombie = null;
+        double bestZombieDistSq = 6.0 * 6.0;
+        for (final LivingEntity mob : view.liveZombies()) {
+            if (mob == null || !mob.isValid() || mob.isDead()
+                    || !mob.getWorld().equals(bot.getWorld())) {
+                continue;
+            }
+            final double dSq = mob.getLocation().distanceSquared(winAim);
+            if (dSq <= bestZombieDistSq) {
+                bestZombieDistSq = dSq;
+                windowZombie = mob;
+            }
+        }
+        if (windowZombie != null) {
+            aimAndShoot(handle, bot, gp, view, windowZombie, now);
+            return true;
+        }
+        // Even if the zombie is still tucked behind the wood frame, snap/turn head toward the sound!
+        final Vector delta = winAim.toVector().subtract(bot.getEyeLocation().toVector());
+        final double horiz = Math.hypot(delta.getX(), delta.getZ());
+        final float yaw = (float) Math.toDegrees(Math.atan2(-delta.getX(), delta.getZ()));
+        final float pitch = (float) Math.toDegrees(-Math.atan2(delta.getY(), Math.max(0.01, horiz)));
+        smoothTurnToAngles(bot, yaw, pitch, 14.0f);
+        return true;
     }
 
     /**
