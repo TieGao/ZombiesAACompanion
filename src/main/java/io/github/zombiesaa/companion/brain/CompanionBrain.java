@@ -1001,7 +1001,8 @@ public final class CompanionBrain {
             } else {
                 final UUID activeReviver = activeReviversByTarget.get(downed.getUniqueId());
                 final boolean coveredByAlly = activeReviver != null && !activeReviver.equals(bot.getUniqueId());
-                final boolean lethalNearCorpse = hasLethalThreatNear(view, corpseLoc, 5.5);
+                final boolean lethalNearCorpse = hasLethalThreatNear(view, corpseLoc, 5.5)
+                        || isReviveBlockedByBlobs(bot, corpseLoc, view);
                 final boolean lethalNearMe = hasLethalThreatNear(view, bot.getLocation(), 5.0);
                 final boolean lastWaveSafe = isLastWaveSafeCleanup(view, now);
                 final boolean allowBoothRescue = !boothRound || lastWaveSafe
@@ -1807,6 +1808,47 @@ public final class CompanionBrain {
     }
 
     /**
+     * Aborts cross-arena revives during Blob rounds when the downed corpse is surrounded
+     * by Slime/Magma Blobs or lies out in a Blob-flooded Park Entrance plaza (so a
+     * Grandmaster bot never suicides into a Blob swarm to rescue a downed Trainee).
+     */
+    private boolean isReviveBlockedByBlobs(final Player bot, final Location corpseLoc, final GameView view) {
+        if (bot == null || corpseLoc == null || corpseLoc.getWorld() == null || view == null) {
+            return false;
+        }
+        if (!isBlobRound(view, view.round())) {
+            return false;
+        }
+        final double distToCorpse = bot.getLocation().distance(corpseLoc);
+        // If Park Entrance plaza is flooded with Blobs and the corpse is out in the plaza (> 6.5m away), abandon rescue!
+        if (distToCorpse > 6.5 && isCenterFloodedByBlobs(view)
+                && !CompanionNavigator.isInOuterArea(corpseLoc.getX(), corpseLoc.getZ())) {
+            return true;
+        }
+        // Check if Blobs are camping directly around the corpse (any large Blob <= 4.5m or >= 2 Blobs <= 6.0m)
+        int blobsNearCorpse = 0;
+        for (final LivingEntity mob : view.liveZombies()) {
+            if (mob == null || !mob.isValid() || mob.isDead()
+                    || !mob.getWorld().equals(corpseLoc.getWorld())
+                    || !isCubeBlob(mob)) {
+                continue;
+            }
+            final double halfWidth = mob.getWidth() * 0.5;
+            final double edgeToCorpse = Math.max(0.0, mob.getLocation().distance(corpseLoc) - halfWidth);
+            if (mob.getWidth() >= 1.8 && edgeToCorpse <= 4.5) {
+                return true;
+            }
+            if (edgeToCorpse <= 6.0) {
+                blobsNearCorpse++;
+                if (blobsNearCorpse >= 2) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
      * Exact Meteor AiPlan parity high-threat mob classification (6 lethal types only):
      * The Old One (non-paper), Giant, Mini Space Blaster, World Ender, Da Bomb,
      * and ignited Charged Creeper. Ordinary Space Blasters, Ghasts, Fire Lords,
@@ -1842,7 +1884,8 @@ public final class CompanionBrain {
         }
         final UUID activeReviver = activeReviversByTarget.get(downed.getUniqueId());
         final boolean coveredByAlly = activeReviver != null && !activeReviver.equals(bot.getUniqueId());
-        final boolean lethalNearCorpse = hasLethalThreatNear(view, corpseLoc, 5.5);
+        final boolean lethalNearCorpse = hasLethalThreatNear(view, corpseLoc, 5.5)
+                || isReviveBlockedByBlobs(bot, corpseLoc, view);
         final boolean lethalNearMe = hasLethalThreatNear(view, bot.getLocation(), 5.0);
         final boolean lastWaveSafe = isLastWaveSafeCleanup(view, now);
         final boolean allowBoothRescue = !boothRound || lastWaveSafe
