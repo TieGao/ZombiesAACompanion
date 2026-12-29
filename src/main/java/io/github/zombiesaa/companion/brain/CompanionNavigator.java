@@ -663,6 +663,18 @@ public final class CompanionNavigator {
             if (previousAngle != null) {
                 score += Math.cos(angle - previousAngle) * 1.25;
             }
+            // Gently bias open-field kiting toward Park Entrance center (0, 72, 12) and discourage
+            // drifting into the 3 outer areas (Roller Coaster / Ferris Wheel / Bumper Cars) unless needed.
+            final double nextX = current.getX() + ux * 2.5;
+            final double nextZ = current.getZ() + uz * 2.5;
+            final double curCenterDist = Math.hypot(current.getX() - 0.0, current.getZ() - 12.0);
+            final double nextCenterDist = Math.hypot(nextX - 0.0, nextZ - 12.0);
+            if (curCenterDist > 10.0) {
+                score += (curCenterDist - nextCenterDist) * (isInOuterArea(current.getX(), current.getZ()) ? 1.8 : 0.75);
+            }
+            if (isInOuterArea(nextX, nextZ) && !isInOuterArea(current.getX(), current.getZ())) {
+                score -= 3.2;
+            }
             if (score > bestScore) {
                 bestScore = score;
                 bestAngle = angle;
@@ -693,6 +705,18 @@ public final class CompanionNavigator {
         reservedByBot.remove(id);
         intents.put(id, new Intent(target.clone(), 0.55, speed, false, false));
         return true;
+    }
+
+    /**
+     * True when (x, z) lies inside one of the 3 outer areas of Alien Arcadium
+     * (Roller Coaster x < -12.0, Ferris Wheel x > 12.5 & z > 17.5, Bumper Cars x > 12.5 & z < 10.5)
+     * rather than the main Park Entrance plaza around (0, 72, 12).
+     */
+    static boolean isInOuterArea(final double x, final double z) {
+        return x < -12.0
+                || x > 16.5
+                || z < -5.0
+                || (x > 12.5 && (z > 17.5 || z < 10.5));
     }
 
     private static double angularSpread(final List<Double> angles) {

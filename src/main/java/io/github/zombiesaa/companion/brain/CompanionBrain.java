@@ -106,6 +106,9 @@ public final class CompanionBrain {
     private static final String DOOR_BUMPER_CARS = "door_bumper_cars";
 
     // Park Entrance late-game booth tactics (ported from client AiPlan Normal R105 clear!)
+    private static final double ARENA_CENTER_X = 0.0;
+    private static final double ARENA_CENTER_Y = 72.0;
+    private static final double ARENA_CENTER_Z = 12.0;
     private static final int BOOTH_START_ROUND = 40;
     private static final double BOOTH_APPROACH_X = 13.2;
     private static final double BOOTH_APPROACH_Y = 71.0;
@@ -862,14 +865,20 @@ public final class CompanionBrain {
                 ? selectRememberedPowerUp(handle, bot, view, now) : null;
         if (powerUp != null
                 && now >= handle.nextPowerUpAtMillis()
+                && !handle.isPowerUpAbandoned(powerUp.getUniqueId())
                 && !isPowerUpBlocked(bot, powerUp.getLocation(), view)
                 && tryReservePowerUp(powerUp.getUniqueId(), bot,
                 bot.getLocation().distanceSquared(powerUp.getLocation()), now)) {
             handle.beginPowerUpChase(powerUp.getUniqueId(), now);
-            if (now - handle.powerUpChaseSinceMillis() > 6_000L) {
+            final boolean jumpedStuck = handle.recordPowerUpChaseJump(
+                    powerUp.getUniqueId(), bot.getLocation(), bot.isOnGround());
+            if (jumpedStuck || now - handle.powerUpChaseSinceMillis() > 6_000L) {
+                handle.abandonPowerUp(powerUp.getUniqueId());
                 handle.clearPowerUpChase();
                 releasePowerUpReservation(powerUp.getUniqueId(), bot.getUniqueId());
-                handle.setNextPowerUpAtMillis(now + 8_000L);
+                if (!jumpedStuck) {
+                    handle.setNextPowerUpAtMillis(now + 8_000L);
+                }
             } else {
                 navigator.moveToward(bot, powerUp.getLocation(), 0.25, movementSpeed(handle.tier()), 0);
                 if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
@@ -1011,9 +1020,20 @@ public final class CompanionBrain {
                 }
             } else {
                 handle.clearHuntCommit();
+                // Do not camp/patrol in the 3 outer areas (Roller Coaster / Ferris Wheel / Bumper Cars):
+                // smoothly return to Park Entrance arena center (0, 72, 12) when no shop/chest task is active!
+                final Location curLoc = bot.getLocation();
+                if (CompanionNavigator.isInOuterArea(curLoc.getX(), curLoc.getZ())) {
+                    navigator.moveToward(bot, new Location(bot.getWorld(),
+                                    ARENA_CENTER_X, 71.0, ARENA_CENTER_Z),
+                            5.5, movementSpeed(handle.tier()) * 0.92, 2);
+                    handle.setLastAction("return arena center");
+                    return;
+                }
                 // If standing right against a wall / edge with no target, drift toward open arena center
-                if (!isSightlineOpen(bot, bot.getLocation().getYaw(), 3.0)) {
-                    navigator.moveToward(bot, new Location(bot.getWorld(), 0.5, 71.0, 14.5),
+                if (!isSightlineOpen(bot, curLoc.getYaw(), 3.0)) {
+                    navigator.moveToward(bot, new Location(bot.getWorld(),
+                                    ARENA_CENTER_X, 71.0, ARENA_CENTER_Z),
                             3.5, movementSpeed(handle.tier()) * 0.85, 2);
                 } else {
                     // Purposeful human look ONLY when stationary (never look around randomly while sprinting/moving!)
@@ -1062,6 +1082,14 @@ public final class CompanionBrain {
             }
         }
 
+        // Never linger/patrol inside the 3 outer areas (Roller Coaster / Ferris Wheel / Bumper Cars):
+        // return to Park Entrance arena center (0, 72, 12) once shopping/upgrading is done!
+        if (CompanionNavigator.isInOuterArea(bot.getLocation().getX(), bot.getLocation().getZ())) {
+            navigator.moveToward(bot, new Location(bot.getWorld(), ARENA_CENTER_X, 71.0, ARENA_CENTER_Z),
+                    5.5, movementSpeed(handle.tier()) * 0.92, 2);
+            handle.setLastAction("return arena center");
+            return;
+        }
         navigator.brake(bot);
         handle.setLastAction("patrol");
     }
@@ -1467,8 +1495,15 @@ public final class CompanionBrain {
         boolean anyMissingZapper = false;
         int liveCount = 0;
 
+        // Solo AI companion is ALWAYS DPS — never demote a lone companion into Support Healer!
+        final boolean allowHealerRole = handles.size() >= 2;
+        boolean anyMissingGraduatedWeapons = false;
+
         for (final CompanionHandle h : handles) {
             h.setEconomyYielding(false);
+            if (!allowHealerRole) {
+                h.setSupportHealer(false);
+            }
             final Player bot = Bukkit.getPlayer(h.uuid());
             final GamePlayer gp = view.player(h.uuid());
             if (bot == null || !bot.isOnline() || gp == null || gp.isDowned() || gp.isDead()) {
@@ -1479,9 +1514,13 @@ public final class CompanionBrain {
             }
             liveCount++;
             final boolean hasZapper = ownsFamily(bot, WeaponFamily.ZAPPER);
+            final boolean weaponGrad = CompanionWeaponInventory.hasGraduatedWeapons(actions, bot);
             final boolean coreGrad = hasGraduatedLoadout(bot, gp);
             if (!hasZapper) {
                 anyMissingZapper = true;
+            }
+            if (!h.isSupportHealer() && !weaponGrad) {
+                anyMissingGraduatedWeapons = true;
             }
             // Comeback clause: if a Support Healer hasn't locked into healer perks yet
             // (no Quick Revive / Frozen Bullets) and lands Zapper + Lightning Rod while
@@ -1502,21 +1541,22 @@ public final class CompanionBrain {
                 lowestScore = score;
                 lowestHandle = h;
             }
-            if (!h.isSupportHealer() && h.chestDesire() <= 0 && !hasZapper
+            if (allowHealerRole && !h.isSupportHealer() && h.chestDesire() <= 0 && !hasZapper
                     && firstZeroDesireCandidate == null) {
                 firstZeroDesireCandidate = h;
             }
-            if (!h.isSupportHealer() && round >= 25 && !coreGrad && score < lowestUngraduatedScore) {
+            if (allowHealerRole && !h.isSupportHealer() && round >= 25 && !coreGrad
+                    && score < lowestUngraduatedScore) {
                 lowestUngraduatedScore = score;
                 lowestUngraduatedR25 = h;
             }
         }
 
-        // Enforce AT MOST ONE Support Healer per game:
+        // Enforce AT MOST ONE Support Healer per game (and NEVER when only 1 AI companion exists):
         // 1) First bot whose chestDesire hits 0 without Zapper takes the unique Healer slot.
         // 2) Otherwise at R25+, the lowest-scoring ungraduated bot takes the unique Healer slot.
         // All other bots remain DPS (and must roll until they at least secure Zapper).
-        if (existingHealer == null) {
+        if (allowHealerRole && existingHealer == null) {
             final CompanionHandle chosenHealer = firstZeroDesireCandidate != null
                     ? firstZeroDesireCandidate : lowestUngraduatedR25;
             if (chosenHealer != null) {
@@ -1529,7 +1569,20 @@ public final class CompanionBrain {
             }
         }
 
-        // Pre-R25 economy yielding: highest-scoring bot yields kills when a teammate lacks Zapper
+        // Economy yielding (R1-R39):
+        // 1) Any bot whose weapons are already graduated (excluding Skills) yields non-emergency kills
+        //    so teammates whose weapons are NOT yet graduated can farm gold!
+        if (!isBoothDefenseRound(round) && coasterOpen && liveCount >= 2 && anyMissingGraduatedWeapons) {
+            for (final CompanionHandle h : handles) {
+                final Player bot = Bukkit.getPlayer(h.uuid());
+                final GamePlayer gp = view.player(h.uuid());
+                if (bot != null && bot.isOnline() && gp != null && !gp.isDowned() && !gp.isDead()
+                        && CompanionWeaponInventory.hasGraduatedWeapons(actions, bot)) {
+                    h.setEconomyYielding(true);
+                }
+            }
+        }
+        // 2) Pre-R25: highest-scoring bot also yields kills when a teammate still lacks Zapper
         if (round < 25 && coasterOpen && liveCount >= 2 && anyMissingZapper && highestHandle != null) {
             final Player topBot = Bukkit.getPlayer(highestHandle.uuid());
             if (topBot != null && (ownsFamily(topBot, WeaponFamily.ZAPPER)
@@ -3607,6 +3660,10 @@ public final class CompanionBrain {
         }
         final List<WindowDefinition> broken = view.map().windows().stream()
                 .filter(w -> view.session().getBrokenBoards(w.id()) > 0)
+                // Only repair Park Entrance windows — never wander into the 3 outer areas just to repair!
+                .filter(w -> w.area() == null || w.area().isBlank()
+                        || "park_entrance".equalsIgnoreCase(w.area()))
+                .filter(w -> !CompanionNavigator.isInOuterArea(w.trigger().centerX(), w.trigger().centerZ()))
                 .filter(w -> bot.getLocation().distanceSquared(blockCenter(bot, w.trigger())) <= 24.0 * 24.0)
                 .sorted(Comparator.comparingDouble(w ->
                         bot.getLocation().distanceSquared(blockCenter(bot, w.trigger()))))
@@ -3691,7 +3748,8 @@ public final class CompanionBrain {
         }
         for (final Entity entity : bot.getWorld().getNearbyEntities(bot.getLocation(), 26.0, 5.0, 26.0)) {
             if (!(entity instanceof Item item) || !item.isValid() || item.isDead()
-                    || !actions.isPowerUpItem(item)) {
+                    || !actions.isPowerUpItem(item)
+                    || handle.isPowerUpAbandoned(item.getUniqueId())) {
                 continue;
             }
             if (Math.abs(item.getLocation().getY() - bot.getLocation().getY()) > 2.5) {
@@ -3731,7 +3789,8 @@ public final class CompanionBrain {
         double bestScore = Double.NEGATIVE_INFINITY;
 
         for (final CompanionHandle.RememberedPowerUp mem : handle.rememberedPowerUps()) {
-            if (now - mem.firstSeenAtMillis() > 35_000L) {
+            if (handle.isPowerUpAbandoned(mem.entityId())
+                    || now - mem.firstSeenAtMillis() > 35_000L) {
                 handle.forgetPowerUp(mem.entityId());
                 continue;
             }
@@ -3747,6 +3806,11 @@ public final class CompanionBrain {
                 continue;
             }
             final Material mat = item.getItemStack().getType();
+            // Avoid trekking into the 3 outer areas just for a distant non-Spree Power-Up
+            if (mat != Material.ENDER_CHEST && dist > 8.0
+                    && CompanionNavigator.isInOuterArea(item.getLocation().getX(), item.getLocation().getZ())) {
+                continue;
+            }
             // AiPlan rule: remember Bonus Gold, but wait until Double Gold is active or blinking (>= 23s)
             if (mat == Material.GOLD_BLOCK && !doubleGoldActive && item.getTicksLived() < 460) {
                 continue;
@@ -3810,15 +3874,20 @@ public final class CompanionBrain {
 
     private float pickPurposefulYaw(final Player bot, final GameView view, final float fallbackYaw) {
         final Location eye = bot.getEyeLocation();
-        // Candidate 1: Open Park Entrance plaza center (0.5, 72.0, 14.5)
-        final Location plaza = new Location(bot.getWorld(), 0.5, 72.0, 14.5);
-        final float plazaYaw = yawToward(eye, plaza);
-        // Candidate 2: A nearby window with clear sightline
-        if (view.map() != null && !view.map().windows().isEmpty()) {
+        // Primary gaze target: Park Entrance arena center (0, 72, 12) — NEVER stare into outer-area corners!
+        final Location arenaCenter = new Location(bot.getWorld(), ARENA_CENTER_X, ARENA_CENTER_Y, ARENA_CENTER_Z);
+        final float centerYaw = yawToward(eye, arenaCenter);
+        final boolean centerOpen = isSightlineOpen(bot, centerYaw, 4.0);
+        // Occasionally (20%) glance at a Park Entrance window; otherwise always face the arena center (0, 72, 12)
+        if (view.map() != null && !view.map().windows().isEmpty()
+                && ThreadLocalRandom.current().nextInt(5) == 0) {
             final List<WindowDefinition> nearby = view.map().windows().stream()
-                    .filter(w -> bot.getLocation().distanceSquared(blockCenter(bot, w.trigger())) <= 22.0 * 22.0)
+                    .filter(w -> w.area() == null || w.area().isBlank()
+                            || "park_entrance".equalsIgnoreCase(w.area()))
+                    .filter(w -> !CompanionNavigator.isInOuterArea(w.trigger().centerX(), w.trigger().centerZ()))
+                    .filter(w -> bot.getLocation().distanceSquared(blockCenter(bot, w.trigger())) <= 20.0 * 20.0)
                     .toList();
-            if (!nearby.isEmpty() && ThreadLocalRandom.current().nextBoolean()) {
+            if (!nearby.isEmpty()) {
                 final WindowDefinition w = nearby.get(ThreadLocalRandom.current().nextInt(nearby.size()));
                 final float wy = yawToward(eye, blockCenter(bot, w.trigger()));
                 if (isSightlineOpen(bot, wy, 4.0)) {
@@ -3826,12 +3895,12 @@ public final class CompanionBrain {
                 }
             }
         }
-        if (isSightlineOpen(bot, plazaYaw, 4.0)) {
-            return plazaYaw;
+        if (centerOpen) {
+            return centerYaw;
         }
-        // Fallback: pick the compass angle with the deepest open sightline
+        // Fallback: pick the open sightline closest to arena center (0, 72, 12)
         float bestYaw = fallbackYaw;
-        double bestOpen = -1.0;
+        double bestScore = Double.NEGATIVE_INFINITY;
         for (int i = 0; i < 8; i++) {
             final float y = i * 45.0f;
             double open = 0.0;
@@ -3842,8 +3911,10 @@ public final class CompanionBrain {
                     break;
                 }
             }
-            if (open > bestOpen) {
-                bestOpen = open;
+            final double centerAlign = Math.cos(Math.toRadians(wrapAngleDelta(y, centerYaw)));
+            final double score = open + centerAlign * 2.5;
+            if (score > bestScore) {
+                bestScore = score;
                 bestYaw = y;
             }
         }

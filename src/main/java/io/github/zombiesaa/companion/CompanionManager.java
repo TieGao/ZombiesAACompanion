@@ -716,6 +716,16 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
                     : String.format(Locale.ROOT, "%.1f/%.1f", bot.getHealth(), bot.getMaxHealth());
             final String armor = gp == null || gp.getArmorTier() == null ? "None" : gp.getArmorTier().getDisplayName();
             final long gold = gp == null ? 0L : gp.getGold();
+            final String skill;
+            if (gp == null || gp.getSkill() == null) {
+                skill = "无";
+            } else {
+                final long cdMs = gp.getSkillCooldownRemainingMillis(System.currentTimeMillis());
+                final String skillName = io.github.zombiesaa.core.session.TextNames.skill(gp.getSkill(), TextLang.ZH);
+                skill = cdMs > 0L
+                        ? String.format(Locale.ROOT, "%s (CD %.1fs)", skillName, cdMs / 1000.0)
+                        : skillName;
+            }
             final String order = handle.orderType() != null ? "@" + handle.orderType()
                     : (handle.followToggle() ? "@follow" : "none");
             final StringBuilder guns = new StringBuilder();
@@ -746,6 +756,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
             sender.sendMessage(Component.text(" 坐标: " + pos + " | HP: " + hp
                     + " | 金币: " + gold + " | 护甲: " + armor, NamedTextColor.GRAY));
             sender.sendMessage(Component.text(" 武器: " + (guns.length() == 0 ? "none" : guns)
+                    + " | 技能: " + skill
                     + " | 开箱意愿: " + handle.chestDesire() + "/100"
                     + " | 记忆道具: " + handle.rememberedPowerUps().size()
                     + " | 见过狂潮: " + handle.sawShoppingSpree(), NamedTextColor.GRAY));

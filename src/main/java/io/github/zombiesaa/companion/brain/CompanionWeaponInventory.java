@@ -181,6 +181,18 @@ final class CompanionWeaponInventory {
                 && gp != null && gp.getSkill() == SkillType.LIGHTNING_ROD;
     }
 
+    /**
+     * Weapon-only graduation (excluding Skills): holds Zapper plus at least one strong chest secondary
+     * (Rainbow Rifle, Gold Digger, or Double Barrel Shotgun). Used for squad economy yielding so
+     * weapon-graduated bots funnel kills/gold to teammates whose weapons are not yet graduated.
+     */
+    static boolean hasGraduatedWeapons(final CompanionActions actions, final Player bot) {
+        return ownsFamily(actions, bot, WeaponFamily.ZAPPER)
+                && (ownsFamily(actions, bot, WeaponFamily.RAINBOW_RIFLE)
+                || ownsFamily(actions, bot, WeaponFamily.GOLD_DIGGER)
+                || ownsFamily(actions, bot, WeaponFamily.DOUBLE_BARREL_SHOTGUN));
+    }
+
     /** Combined combat + economy power score used for pre-R25 yielding and R25 healer demotion. */
     static double loadoutPowerScore(final CompanionActions actions, final Player bot, final GamePlayer gp) {
         double score = 0.0;
