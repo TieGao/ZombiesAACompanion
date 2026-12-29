@@ -65,22 +65,20 @@ public final class ServerPlayerInput {
         return COMPANION_SKINS.length;
     }
 
-    // Official Mojang-signed classic wide-arm Steve skin (fallback)
+    // Hardcoded Mojang-signed classic wide-arm Steve skin (no cape; used for all non-Grandmaster tiers)
     private static final String CLASSIC_STEVE_TEXTURE_VALUE =
-            "ewogICJ0aW1lc3RhbXAiIDogMTc5ODM1ODM4OTAzNSwKICAicHJvZmlsZUlkIiA6ICI4NjY3YmE3MWI4NWE0MDA0YWY1NDQ1N2E5NzM0ZWVkNyIs"
-                    + "CiAgInByb2ZpbGVOYW1lIiA6ICJTdGV2ZSIsCiAgInNpZ25hdHVyZVJlcXVpcmVkIiA6IHRydWUsCiAgInRleHR1cmVzIiA6IHsKICAgICJTS0lO"
-                    + "IiA6IHsKICAgICAgInVybCIgOiAiaHR0cDovL3RleHR1cmVzLm1pbmVjcmFmdC5uZXQvdGV4dHVyZS82MGE1YmQwMTZiM2M5YTFiOTI3MmU0OTI5"
-                    + "ZTMwODI3YTY3YmU0ZWJiMjE5MDE3YWRiYmM0YTRkMjJlYmQ1YjEiCiAgICB9LAogICAgIkNBUEUiIDogewogICAgICAidXJsIiA6ICJodHRwOi8v"
-                    + "dGV4dHVyZXMubWluZWNyYWZ0Lm5ldC90ZXh0dXJlLzk1M2NhYzhiNzc5ZmU0MTM4M2U2NzVlZTJiODYwNzFhNzE2NThmMjE4MGY1NmZiY2U4YWEz"
-                    + "MTVlYTcwZTJlZDYiCiAgICB9CiAgfQp9";
+            "ewogICJ0aW1lc3RhbXAiIDogMTY2NjMwMjkxNzkzOCwKICAicHJvZmlsZUlkIiA6ICJjOWRlZTM4MDUzYjg0YzI5YjZlZjA5YjJlMDM5OTc0ZiIs"
+                    + "CiAgInByb2ZpbGVOYW1lIiA6ICJTQVJfRGVjZW1iZXI1IiwKICAic2lnbmF0dXJlUmVxdWlyZWQiIDogdHJ1ZSwKICAidGV4dHVyZXMiIDogewog"
+                    + "ICAgIlNLSU4iIDogewogICAgICAidXJsIiA6ICJodHRwOi8vdGV4dHVyZXMubWluZWNyYWZ0Lm5ldC90ZXh0dXJlLzMxZjQ3N2ViMWE3YmVlZTYz"
+                    + "MWMyY2E2NGQwNmY4ZjY4ZmE5M2EzMzg2ZDA0NDUyYWIyN2Y0M2FjZGYxYjYwY2IiCiAgICB9CiAgfQp9";
     private static final String CLASSIC_STEVE_TEXTURE_SIGNATURE =
-            "QizdndRwwRPp73DG+Nxt8e77OcR++f+vQ326Pw6SZzOg9kQQDDN8N5eLrbV+7Gre7FnlOYu2FjtqwhHuczYrUDB8qQpK2vqZnDKzQZ9DoLHPjdNOQ"
-                    + "wxcttsVvK862g3+BxUdGmloqJudGuyTzXOv3IrFSN9LourDpnyDwWMKXy8biPMuhNe+MOQ/rJT9GZuDinIf80yI/UHa3HDHb6ZZXh8iyXvJB7lEY"
-                    + "LXtMT2K8iKkBINfNSg6NJrq3HihZ1wtuxuJrxulcmg+FwmuLtzrs69xgSGwrT+YBQD0Ar6T6h97uc1hpC9zeYuwzIAaPdIixyWN7i7o9swed2OZL"
-                    + "sJ22Uvo6XqTXFFjhprzOiKR8hkBE9NjUDHhzuMAStrrgVUnRoVfYB7riba2hTgOQDcweEgnPCxuJkvGjksmlQA3bWtUUoE5O2YIncw7RMqwjsJMA"
-                    + "8FG4m+ZJXiFpfDS5BYaXYDBySoKyk6NzQ5ZDeSNInbgkfsCRO8PlxE04zwLCTt2VcPbr4ook2dryp7X5kaKzV5w60waYY6yf+/xSE4/1ETewslTY"
-                    + "rDj1hTNTXLX40N60DzOnE8A0RX85ppRlXhCdfsmENrw47gBso0v8zu3pM7fFJ/T/62ew7GOQH3hrLraNcUo7OfZ7amwAHMUWoJ+Y3Bd8jQmr0baux"
-                    + "C4D8fm+yA=";
+            "tTCtASRIyuzlNUgSoXgUr6arxABhCR4EQ9+eHaUoO8bADljmUFoQfb6oba8zqe2gIa2mnu5KQaOPQCxcTDjgNv9aIL2smINKxy/60VE4Mgnrh5nt"
+                    + "H+mGuDi00V3Bk2CsObFZXz1vgk2UxdQUQ41eVQYm2xBrXFEbXMSoTafWGv0FMTPFpGxGRdduTe3QTEie3GcfAMHCn/9xMMmUxZZ6UVZ+mDe8ARt9"
+                    + "/cmK+GmqT8m3kmrz/vq+i29KV4tWvJqsKIVAXm97jVPH9XxVR3tYlheimQSFNrCU8SzNPum/ZhxNAf5Uw90+/K0eaJE59y8tS7KDV5DHrRrHHXb/"
+                    + "ywGGklSri1YjFm9AEBk6BeH8Y3Ot/e+zfQbF3rOny2DkBAm/v28FooYd25gXB4MjUFNPj3KdveQh7DpRAvnkmBZMqJCO+Z9fdY4Dw+jmqjII88r6m"
+                    + "ukWAODvXed/x8bvv55zzNOAxtqtwBTWHIdqWFr/7pMZF26RY1Tluw+pAWGWaKMHtqlGzyOLGMxMKwXqtLNEpIYw52ETwGKaWh8h34cOoI8dhpjfj"
+                    + "ym4UOihMmazK9LC0EUEHuBlgy5b/Ae71+6UsLNIX8bJwIvN16sP6wpSTNbV6htWoS7/ehvoxdKhI6XEUqWgEoAwmquClPfWiveCV057reoKeVHB9"
+                    + "RdTl0sW+HM=";
 
     private static final Map<UUID, Integer> NO_JUMP_DELAY = new HashMap<>();
 

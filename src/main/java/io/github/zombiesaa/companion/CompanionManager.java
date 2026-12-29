@@ -219,7 +219,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         player.setCollidable(true);
         player.setSneaking(false);
         navigator.prepare(player);
-        navigator.applyCompanionSkin(player, pickNonRepeatingSkinIndex(slot.slot()));
+        applyTierSkin(player, slot.slot(), slot.tier());
         final Player refOwner = ownerId != null ? Bukkit.getPlayer(ownerId) : null;
         navigator.syncLocale(player, refOwner);
         final CompanionHandle runtime = new CompanionHandle(slot.slot(), name, player, handle,
@@ -230,6 +230,17 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         plugin.getLogger().info("[companion] spawned slot " + slot.slot() + " " + name
                 + " uuid=" + player.getUniqueId() + " tier=" + slot.tier().id());
         return player;
+    }
+
+    private void applyTierSkin(final Player player, final int slot, final CompanionTier tier) {
+        if (player == null || !player.isOnline()) {
+            return;
+        }
+        if (tier == CompanionTier.EXTREME) {
+            navigator.applyCompanionSkin(player, pickNonRepeatingSkinIndex(slot));
+        } else {
+            navigator.applyClassicSteveSkin(player);
+        }
     }
 
     private int pickNonRepeatingSkinIndex(final int slot) {
@@ -614,11 +625,15 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         final CompanionSlotSettings slot = settings.slot(slotNumber);
         final CompanionHandle handle = active.get(slotNumber);
         if (slot != null && handle != null) {
+            final CompanionTier previousTier = handle.tier();
             handle.setTier(slot.tier());
             handle.setAbilities(slot.effectiveAbilities());
             final Player bot = Bukkit.getPlayer(handle.uuid());
             if (bot != null && bot.isOnline()) {
                 applyCompanionPrefix(bot, slot.tier());
+                if ((previousTier == CompanionTier.EXTREME) != (slot.tier() == CompanionTier.EXTREME)) {
+                    applyTierSkin(bot, slotNumber, slot.tier());
+                }
             }
         }
     }
