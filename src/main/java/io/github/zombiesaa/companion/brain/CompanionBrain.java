@@ -1923,9 +1923,13 @@ public final class CompanionBrain {
             return false;
         }
         final double distToCorpse = bot.getLocation().distance(corpseLoc);
-        // If Park Entrance plaza is flooded with Blobs and the corpse is out in the plaza (> 6.5m away), abandon rescue!
-        if (distToCorpse > 6.5 && isCenterFloodedByBlobs(view)
-                && !CompanionNavigator.isInOuterArea(corpseLoc.getX(), corpseLoc.getZ())) {
+        final boolean corpseInRollerCoaster = (corpseLoc.getX() < -14.0 && corpseLoc.getZ() >= 18.0)
+                || (view.map() != null && "Roller Coaster".equalsIgnoreCase(
+                        view.map().areaNameAt(corpseLoc.getX(), corpseLoc.getZ(), "en")));
+        // During a Blob round, NEVER leave the Roller Coaster safe zone to rescue someone who died
+        // in Park Entrance (center), Ferris Wheel, or Bumper Cars — only revive if already right next
+        // to them (<= 4.5m) or inside Roller Coaster safe zone!
+        if (!corpseInRollerCoaster && distToCorpse > 4.5) {
             return true;
         }
         // Check if Blobs are camping directly around the corpse (any large Blob <= 4.5m or >= 2 Blobs <= 6.0m)
