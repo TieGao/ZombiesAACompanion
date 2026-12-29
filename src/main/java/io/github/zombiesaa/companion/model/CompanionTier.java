@@ -21,7 +21,7 @@ public enum CompanionTier {
                     CompanionAbility.HEADSHOT, CompanionAbility.WEAPON_SWITCH,
                     CompanionAbility.COMBAT_SKILLS, CompanionAbility.REVIVE,
                     CompanionAbility.REPAIR_WINDOWS, CompanionAbility.OPEN_DOORS,
-                    CompanionAbility.AUTO_REFILL)),
+                    CompanionAbility.AUTO_REFILL, CompanionAbility.PICKUP_POWERUPS)),
     HIGH("high", "High / Elite", "高档 / 精英",
             1.4, 260L, 4, 0.88, 420L, 480L,
             EnumSet.of(CompanionAbility.FOLLOW_OWNER, CompanionAbility.SHOOT,

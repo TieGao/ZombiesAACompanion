@@ -537,6 +537,11 @@ public final class CompanionPathfinder {
         if (data instanceof TrapDoor trap && trap.isOpen()) {
             return false;
         }
+        // Upside-down half=top stairs are decorative shop counters / window ledges (e.g. (-14,71,11))
+        // whose 0.5-block undercut traps walking/jumping players — never treat them as walkable floor!
+        if (data instanceof Stairs stairs && stairs.getHalf() == Stairs.Half.TOP) {
+            return false;
+        }
         if (data instanceof Slab || data instanceof Stairs) {
             return true;
         }

@@ -735,10 +735,12 @@ public final class CompanionBrain {
                 && view.session().isPowerUpActive(PowerUpType.INSTA_KILL, now);
         final boolean coasterOpenNow = isDoorOpen(view, DOOR_ROLLER_COASTER);
         final boolean worldEnderRound = handle.tier() == CompanionTier.EXTREME
+                && handle.has(CompanionAbility.LATE_GAME)
                 && isWorldEnderRound(view, round)
                 && (view.mapId() == null || "aa".equalsIgnoreCase(view.mapId()));
         final boolean postWorldEnderRound = isPostWorldEnderRound(view, round);
         final boolean boothRound = handle.tier() == CompanionTier.EXTREME
+                && handle.has(CompanionAbility.LATE_GAME)
                 && !worldEnderRound && !postWorldEnderRound
                 && isBoothDefenseRound(round)
                 && (view.mapId() == null || "aa".equalsIgnoreCase(view.mapId()));
@@ -1158,7 +1160,8 @@ public final class CompanionBrain {
                 releasePowerUpReservation(powerUp.getUniqueId(), bot.getUniqueId());
                 handle.setNextPowerUpAtMillis(now + 3_000L);
             } else {
-                navigator.moveToward(bot, powerUp.getLocation(), 0.25, movementSpeed(handle.tier()), 0,
+                navigator.moveToward(bot, snapPowerUpTargetToFloor(powerUp.getLocation()),
+                        0.25, movementSpeed(handle.tier()), 0,
                         CompanionNavigator.NavPriority.OBJECTIVE);
                 if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
                     aimAndShoot(handle, bot, gp, view, visibleTarget, now);
@@ -5846,6 +5849,30 @@ public final class CompanionBrain {
     }
 
     /**
+     * Snaps a hovering Power-Up item's target Y down to the walkable floor surface beneath it.
+     * Power-Up items float ~0.6–1.2 blocks above the ground; passing the raw floating Y into
+     * {@link CompanionNavigator#moveToward} causes {@code steerDirect}'s {@code dy > 0.55} check
+     * to trigger a pointless arrival jump on completely flat ground.
+     */
+    private static Location snapPowerUpTargetToFloor(final Location raw) {
+        if (raw == null || raw.getWorld() == null) {
+            return raw;
+        }
+        final org.bukkit.World world = raw.getWorld();
+        final int bx = raw.getBlockX();
+        final int by = raw.getBlockY();
+        final int bz = raw.getBlockZ();
+        for (int dy = 0; dy >= -2; dy--) {
+            final int y = by + dy;
+            if (CompanionPathfinder.canStandAt(world, bx, y, bz, null)) {
+                final double floorY = CompanionPathfinder.surfaceY(world, bx, y, bz);
+                return new Location(world, raw.getX(), floorY, raw.getZ());
+            }
+        }
+        return raw;
+    }
+
+    /**
      * Returns true if any zombie or Blob is either guarding the Power-Up drop
      * OR physically blocking the corridor between the bot and the Power-Up
      * (accounting for large Blob/Giant bounding widths so the bot never
@@ -6014,8 +6041,11 @@ public final class CompanionBrain {
                     && CompanionNavigator.isInEntranceGateAlcove(item.getLocation().getX(), item.getLocation().getZ())) {
                 continue;
             }
-            // AiPlan rule: remember Bonus Gold, but wait until Double Gold is active or blinking (>= 23s)
-            if (mat == Material.GOLD_BLOCK && !doubleGoldActive && item.getTicksLived() < 460) {
+            // AiPlan rule (EXTREME & HIGH only): remember Bonus Gold and wait until Double Gold is active
+            // or blinking (>= 23s). MID bots just grab any Power-Up they see immediately!
+            if (mat == Material.GOLD_BLOCK
+                    && (handle.tier() == CompanionTier.EXTREME || handle.tier() == CompanionTier.HIGH)
+                    && !doubleGoldActive && item.getTicksLived() < 460) {
                 continue;
             }
             final double priority = switch (mat) {

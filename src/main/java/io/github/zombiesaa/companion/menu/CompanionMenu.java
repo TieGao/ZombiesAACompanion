@@ -56,12 +56,38 @@ public final class CompanionMenu implements CompanionMenuProvider, Listener {
     private static final int PRESET_SOLO_GRANDMASTER_SLOT = 22;
     private static final int PRESET_ALL_OFF_SLOT = 23;
 
-    // Detail slots (45)
+    // Detail slots (45):
+    // Row 0: Back(0), Toggle(2), 4 Tiers(4..7), Reset(8)
+    // Row 2 (Combat & Survival, 8 slots): 18..25
+    // Row 3 (Economy & Team, 9 slots): 27..35
+    // Row 4: Slot Switchers(39..41)
     private static final int DETAIL_BACK_SLOT = 0;
     private static final int DETAIL_TOGGLE_SLOT = 2;
     private static final int DETAIL_TIER_START = 4; // 4, 5, 6, 7
     private static final int DETAIL_RESET_SLOT = 8;
-    private static final int DETAIL_ABILITY_START = 18; // 18..34 (17 abilities)
+    private static final CompanionAbility[] COMBAT_ABILITIES = {
+            CompanionAbility.SHOOT,
+            CompanionAbility.HEADSHOT,
+            CompanionAbility.AUTO_RELOAD,
+            CompanionAbility.WEAPON_SWITCH,
+            CompanionAbility.COMBAT_SKILLS,
+            CompanionAbility.DODGE,
+            CompanionAbility.KNIFE_BLOCK,
+            CompanionAbility.LATE_GAME
+    };
+    private static final CompanionAbility[] TEAM_ECON_ABILITIES = {
+            CompanionAbility.REVIVE,
+            CompanionAbility.REPAIR_WINDOWS,
+            CompanionAbility.OPEN_DOORS,
+            CompanionAbility.AUTO_REFILL,
+            CompanionAbility.PICKUP_POWERUPS,
+            CompanionAbility.ECONOMY,
+            CompanionAbility.LUCKY_CHEST,
+            CompanionAbility.FOLLOW_OWNER,
+            CompanionAbility.FOLLOW_ORDERS
+    };
+    private static final int COMBAT_ROW_START = 18;
+    private static final int TEAM_ECON_ROW_START = 27;
     private static final int[] DETAIL_SWITCH_SLOTS = {39, 40, 41};
 
     private final CompanionManager manager;
@@ -210,15 +236,21 @@ public final class CompanionMenu implements CompanionMenuProvider, Listener {
             };
             final ItemStack tierStack = item(mat,
                     (selected ? "▶ " : "") + tier.displayName(zh),
-                    selected ? NamedTextColor.GREEN : NamedTextColor.AQUA,
+                    selected ? NamedTextColor.GREEN : tier.tagColor(),
                     List.of(
-                            line(zh ? "瞄准误差：" + tier.aimErrorDegrees() + "° | 反应：" + tier.reactionDelayMillis() + "ms"
-                                    : "Aim: " + tier.aimErrorDegrees() + "° | Reaction: " + tier.reactionDelayMillis() + "ms",
+                            line(zh ? "瞄准误差：" + tier.aimErrorDegrees() + "° | 爆头率："
+                                    + (int) Math.round(tier.headshotBias() * 100) + "%"
+                                    : "Aim: " + tier.aimErrorDegrees() + "° | Headshot: "
+                                    + (int) Math.round(tier.headshotBias() * 100) + "%",
                                     NamedTextColor.GRAY),
-                            line(zh ? "默认能力：" + tier.defaultAbilities().size() + "/" + CompanionAbility.values().length
-                                    : "Default abilities: " + tier.defaultAbilities().size() + "/" + CompanionAbility.values().length,
-                                    NamedTextColor.DARK_GRAY),
-                            line(selected ? (zh ? "当前档位" : "Selected") : (zh ? "点击选择" : "Click to select"),
+                            line(zh ? "反应延迟：" + tier.reactionDelayMillis() + "ms | 决策："
+                                    + tier.decisionIntervalTicks() + "t"
+                                    : "Reaction: " + tier.reactionDelayMillis() + "ms | Tick: "
+                                    + tier.decisionIntervalTicks() + "t",
+                                    NamedTextColor.GRAY),
+                            line(tierSummary(tier, zh), NamedTextColor.AQUA),
+                            line(selected ? (zh ? "✔ 当前档位" : "✔ Selected")
+                                    : (zh ? "点击切换为此档位" : "Click to select"),
                                     selected ? NamedTextColor.GREEN : NamedTextColor.YELLOW)));
             if (selected) {
                 addGlint(tierStack);
@@ -230,27 +262,17 @@ public final class CompanionMenu implements CompanionMenuProvider, Listener {
                 zh ? "恢复档位默认" : "Reset Overrides", NamedTextColor.GOLD,
                 List.of(line(zh ? "清除该陪玩的全部单项能力覆盖。" : "Clear all per-ability overrides.", NamedTextColor.GRAY))));
 
-        final CompanionAbility[] abilities = CompanionAbility.values();
-        for (int i = 0; i < abilities.length; i++) {
-            final CompanionAbility ability = abilities[i];
-            final AbilityOverride override = slot.override(ability);
-            final boolean effective = slot.effective(ability);
-            final Material material = switch (override) {
-                case ON -> Material.LIME_DYE;
-                case OFF -> Material.RED_DYE;
-                case AUTO -> effective ? Material.LIGHT_BLUE_DYE : Material.GRAY_DYE;
-            };
-            inv.setItem(DETAIL_ABILITY_START + i, item(material, ability.displayName(zh),
-                    effective ? NamedTextColor.GREEN : NamedTextColor.GRAY,
-                    List.of(
-                            line(zh ? "档位默认：" + (slot.tierDefaults().contains(ability) ? "开启" : "关闭")
-                                    : "Tier default: " + (slot.tierDefaults().contains(ability) ? "ON" : "OFF"),
-                                    NamedTextColor.GRAY),
-                            line(zh ? "当前生效：" + (effective ? "开启" : "关闭") + " (" + override.displayName(true) + ")"
-                                    : "Effective: " + (effective ? "ON" : "OFF") + " (" + override.displayName(false) + ")",
-                                    effective ? NamedTextColor.GREEN : NamedTextColor.RED),
-                            line(zh ? "左键切换开/关 | 右键恢复自动" : "Left-click: on/off | Right-click: auto",
-                                    NamedTextColor.YELLOW))));
+        for (int i = 0; i < COMBAT_ABILITIES.length; i++) {
+            inv.setItem(COMBAT_ROW_START + i, abilityItem(slot, COMBAT_ABILITIES[i], zh));
+        }
+        inv.setItem(COMBAT_ROW_START + 8, item(Material.BOOK,
+                zh ? "能力分区说明" : "Ability Groups", NamedTextColor.GOLD,
+                List.of(
+                        line(zh ? "第 3 行：战斗、身法与后期战术" : "Row 3: Combat, movement & endgame", NamedTextColor.AQUA),
+                        line(zh ? "第 4 行：救援、经济、开箱与指令" : "Row 4: Revive, economy, chest & orders", NamedTextColor.GREEN),
+                        line(zh ? "发光 = 已开启 | 暗色 = 已关闭" : "Glowing = ON | Dim = OFF", NamedTextColor.GRAY))));
+        for (int i = 0; i < TEAM_ECON_ABILITIES.length; i++) {
+            inv.setItem(TEAM_ECON_ROW_START + i, abilityItem(slot, TEAM_ECON_ABILITIES[i], zh));
         }
 
         // Bottom direct slot switcher (#1, #2, #3)
@@ -420,13 +442,13 @@ public final class CompanionMenu implements CompanionMenuProvider, Listener {
             render(player, state);
             return;
         }
-        if (slot >= DETAIL_ABILITY_START && slot < DETAIL_ABILITY_START + CompanionAbility.values().length) {
-            final CompanionAbility ability = CompanionAbility.values()[slot - DETAIL_ABILITY_START];
+        final CompanionAbility clickedAbility = abilityAtDetailSlot(slot);
+        if (clickedAbility != null) {
             if (event.isRightClick()) {
-                settings.setOverride(ability, AbilityOverride.AUTO);
+                settings.setOverride(clickedAbility, AbilityOverride.AUTO);
             } else {
-                final boolean effective = settings.effective(ability);
-                settings.setOverride(ability, effective ? AbilityOverride.OFF : AbilityOverride.ON);
+                final boolean effective = settings.effective(clickedAbility);
+                settings.setOverride(clickedAbility, effective ? AbilityOverride.OFF : AbilityOverride.ON);
             }
             manager.syncSlot(slotNumber);
             player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 0.5f, 1.3f);
@@ -470,6 +492,106 @@ public final class CompanionMenu implements CompanionMenuProvider, Listener {
                 openMenus.remove(player.getUniqueId());
             }
         }
+    }
+
+    private static CompanionAbility abilityAtDetailSlot(final int slot) {
+        if (slot >= COMBAT_ROW_START && slot < COMBAT_ROW_START + COMBAT_ABILITIES.length) {
+            return COMBAT_ABILITIES[slot - COMBAT_ROW_START];
+        }
+        if (slot >= TEAM_ECON_ROW_START && slot < TEAM_ECON_ROW_START + TEAM_ECON_ABILITIES.length) {
+            return TEAM_ECON_ABILITIES[slot - TEAM_ECON_ROW_START];
+        }
+        return null;
+    }
+
+    private static ItemStack abilityItem(final CompanionSlotSettings slot,
+                                         final CompanionAbility ability, final boolean zh) {
+        final AbilityOverride override = slot.override(ability);
+        final boolean effective = slot.effective(ability);
+        final boolean tierDefault = slot.tierDefaults().contains(ability);
+        final String statusTag = effective
+                ? (zh ? "✔ 开启" : "✔ ON")
+                : (zh ? "✘ 关闭" : "✘ OFF");
+        final String modeTag = switch (override) {
+            case AUTO -> zh ? "跟随档位" : "Tier default";
+            case ON -> zh ? "手动强制开启" : "Forced ON";
+            case OFF -> zh ? "手动强制关闭" : "Forced OFF";
+        };
+        final ItemStack stack = item(abilityIcon(ability),
+                ability.displayName(zh) + " · " + statusTag,
+                effective ? NamedTextColor.GREEN : NamedTextColor.DARK_GRAY,
+                List.of(
+                        line(abilityDesc(ability, zh), NamedTextColor.GRAY),
+                        line(zh ? "当前状态：" + statusTag + " (" + modeTag + ")"
+                                : "Status: " + statusTag + " (" + modeTag + ")",
+                                effective ? NamedTextColor.GREEN : NamedTextColor.RED),
+                        line(zh ? "档位默认：" + (tierDefault ? "开启" : "关闭")
+                                : "Tier default: " + (tierDefault ? "ON" : "OFF"),
+                                NamedTextColor.DARK_GRAY),
+                        line(zh ? "左键切换开/关 | 右键恢复档位默认"
+                                : "Left: toggle | Right: reset to tier",
+                                NamedTextColor.YELLOW)));
+        if (effective) {
+            addGlint(stack);
+        }
+        return stack;
+    }
+
+    private static Material abilityIcon(final CompanionAbility ability) {
+        return switch (ability) {
+            case SHOOT -> Material.BOW;
+            case HEADSHOT -> Material.TARGET;
+            case AUTO_RELOAD -> Material.ARROW;
+            case WEAPON_SWITCH -> Material.CROSSBOW;
+            case COMBAT_SKILLS -> Material.BLAZE_ROD;
+            case DODGE -> Material.FEATHER;
+            case KNIFE_BLOCK -> Material.IRON_SWORD;
+            case LATE_GAME -> Material.NETHER_STAR;
+            case REVIVE -> Material.GOLDEN_APPLE;
+            case REPAIR_WINDOWS -> Material.OAK_SLAB;
+            case OPEN_DOORS -> Material.IRON_DOOR;
+            case AUTO_REFILL -> Material.GUNPOWDER;
+            case PICKUP_POWERUPS -> Material.SUNFLOWER;
+            case ECONOMY -> Material.GOLD_INGOT;
+            case LUCKY_CHEST -> Material.CHEST;
+            case FOLLOW_OWNER -> Material.LEAD;
+            case FOLLOW_ORDERS -> Material.WRITABLE_BOOK;
+        };
+    }
+
+    private static String abilityDesc(final CompanionAbility ability, final boolean zh) {
+        return switch (ability) {
+            case SHOOT -> zh ? "感知视野内怪物并自动开火。" : "Acquire targets in FOV and fire.";
+            case HEADSHOT -> zh ? "优先瞄准头部以触发爆头加成。" : "Aim for headshots when possible.";
+            case AUTO_RELOAD -> zh ? "弹匣打空时自动后台换弹。" : "Reload empty guns automatically.";
+            case WEAPON_SWITCH -> zh ? "多枪冷却无缝切换输出。" : "Swap between ready firearms.";
+            case COMBAT_SKILLS -> zh ? "智能释放治疗术或电击棒。" : "Cast Heal or Lightning Rod smartly.";
+            case DODGE -> zh ? "侧闪弹道、避怪走位与突围。" : "Dodge projectiles and kite mobs.";
+            case KNIFE_BLOCK -> zh ? "举铁剑格挡近战与远程攻击。" : "Guard incoming hits with knife.";
+            case LATE_GAME -> zh ? "R40+ 亭子防守与灭世者三点位。" : "R40+ booth defense & World Ender spots.";
+            case REVIVE -> zh ? "救援倒地队友（宗师支持脱手救）。" : "Revive downed teammates.";
+            case REPAIR_WINDOWS -> zh ? "安全空闲时潜行修补破损窗户。" : "Sneak-repair broken windows safely.";
+            case OPEN_DOORS -> zh ? "金币充足时自动开启区域大门。" : "Open area doors when affordable.";
+            case AUTO_REFILL -> zh ? "主力枪低弹药时自动去补弹机。" : "Refill low-ammo main guns.";
+            case PICKUP_POWERUPS -> zh ? "记忆并拾取场上掉落的道具。" : "Remember and pick up power-ups.";
+            case ECONOMY -> zh ? "按阶段买护甲、Perk 与升级武器。" : "Buy armor, perks, and upgrades.";
+            case LUCKY_CHEST -> zh ? "抽幸运箱与购物狂潮连抽。" : "Roll Lucky Chest & Shopping Spree.";
+            case FOLLOW_OWNER -> zh ? "距离过远或 @follow 时跟随队长。" : "Follow leader when toggled or far.";
+            case FOLLOW_ORDERS -> zh ? "响应 @here / @camp / @s1 / @stop。" : "Obey @here/@camp/@s1/@stop orders.";
+        };
+    }
+
+    private static String tierSummary(final CompanionTier tier, final boolean zh) {
+        return switch (tier) {
+            case LOW -> zh ? "萌新跟风：爱喷火枪、讨厌电击枪、不会突围"
+                    : "Trainee: loves Flamethrower, hates Zapper, no breakout";
+            case MID -> zh ? "休闲玩家：基础避怪、听宗师喊 eco、休闲买装"
+                    : "Skilled: basic kite, obeys GM eco callouts, casual shop";
+            case HIGH -> zh ? "老玩家：高爆头、懂 Eco/巨人点，不守亭不报点"
+                    : "Elite: high HS, knows eco/giants, no booth/callouts";
+            case EXTREME -> zh ? "WR 宗师：亭子/灭世者3点/狂潮分工/报点/脱手救"
+                    : "Grandmaster: full WR booth/WE/Spree/callouts/revive";
+        };
     }
 
     private static ItemStack filler(final Material material) {
