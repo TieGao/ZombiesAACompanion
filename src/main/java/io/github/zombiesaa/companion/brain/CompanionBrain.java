@@ -117,6 +117,38 @@ public final class CompanionBrain {
     private static final double RC_GIANT_AWNING_X = -24.0;
     private static final double RC_GIANT_AWNING_Y = 71.0;
     private static final double RC_GIANT_AWNING_Z = 25.0;
+
+    /**
+     * R1-R4 Park Entrance opening defense posts (A/B/C/D):
+     * each bot is randomly assigned a non-repeating post at match start (preferring A/B/C
+     * so D stays free for the human player when <= 3 bots), holds & watches its sector while
+     * sneaking to repair its own window if damaged, and switches to free patrol at R5+.
+     */
+    private enum OpeningPost {
+        A("A", 0.45, 71.06, 28.70, -140.55f, -2.70f, "win_parkentrance_s1"),
+        B("B", -13.70, 71.06, 17.31, -50.85f, -2.40f, "win_parkentrance_w2"),
+        C("C", -4.70, 71.00, -1.30, 45.30f, -1.20f, "win_parkentrance_n1"),
+        D("D", 14.70, 71.06, 10.27, 121.65f, -2.10f, "win_parkentrance_e1");
+
+        final String label;
+        final double x;
+        final double y;
+        final double z;
+        final float yaw;
+        final float pitch;
+        final String windowId;
+
+        OpeningPost(final String label, final double x, final double y, final double z,
+                    final float yaw, final float pitch, final String windowId) {
+            this.label = label;
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            this.yaw = yaw;
+            this.pitch = pitch;
+            this.windowId = windowId;
+        }
+    }
     private static final int BOOTH_START_ROUND = 40;
     private static final double BOOTH_APPROACH_X = 13.2;
     private static final double BOOTH_APPROACH_Y = 71.0;
@@ -165,6 +197,8 @@ public final class CompanionBrain {
     private final CompanionNavigator navigator;
     private final CompanionLuckyChestHelper luckyChest = new CompanionLuckyChestHelper();
     private final Map<UUID, BotReservation> powerUpReservations = new HashMap<>();
+    private final Map<String, BotReservation> windowRepairReservations = new HashMap<>();
+    private final Map<UUID, OpeningPost> openingPostAssignments = new HashMap<>();
     private final Map<UUID, UUID> activeReviversByTarget = new HashMap<>();
     private UUID trackedSessionId;
     private UUID doorFundCarrierUuid;
@@ -370,6 +404,8 @@ public final class CompanionBrain {
     public void resetSessionState() {
         luckyChest.reset();
         powerUpReservations.clear();
+        windowRepairReservations.clear();
+        openingPostAssignments.clear();
         activeReviversByTarget.clear();
         trackedSessionId = null;
         doorFundCarrierUuid = null;
@@ -404,6 +440,7 @@ public final class CompanionBrain {
         }
         luckyChest.pruneExpired(now);
         powerUpReservations.entrySet().removeIf(e -> now > e.getValue().untilMillis);
+        windowRepairReservations.entrySet().removeIf(e -> now > e.getValue().untilMillis);
         activeReviversByTarget.clear();
 
         // Track when all remaining zombies of the current round have spawned (server-side exact last wave!)
@@ -998,6 +1035,51 @@ public final class CompanionBrain {
             }
         }
 
+        // 6a-post. R1-R4 Opening Post Defense (A/B/C/D):
+        // Randomly assigned non-repeating Park Entrance posts for the first 4 rounds.
+        // Bots pathfind to their assigned carpet, watch & shoot their sector (assisting
+        // adjacent posts), sneak to repair their own window when damaged, and transition
+        // to free patrol starting at R5!
+        if (round <= 4 && !boothRound && !giantWarningNow
+                && (view.mapId() == null || "aa".equalsIgnoreCase(view.mapId()))) {
+            final OpeningPost post = assignOpeningPost(bot, view);
+            final boolean closeMeleeDanger = survivalThreatened
+                    || nearestThreatAny(bot, view, 3.2) != null;
+            if (!closeMeleeDanger) {
+                final Location botLoc = bot.getLocation();
+                final double horizDist = Math.hypot(botLoc.getX() - post.x, botLoc.getZ() - post.z);
+                if (horizDist > 1.35) {
+                    final Location postLoc = new Location(bot.getWorld(), post.x, post.y, post.z);
+                    navigator.moveToward(bot, postLoc, 0.70, movementSpeed(handle.tier()), 0,
+                            CompanionNavigator.NavPriority.COMBAT);
+                    if (!passiveReviving) {
+                        actions.setSneaking(bot, false);
+                    }
+                    if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
+                        aimAndShoot(handle, bot, gp, view, visibleTarget, now);
+                    }
+                    handle.setLastAction("move post " + post.label);
+                    return;
+                }
+                navigator.brake(bot);
+                final boolean canRepairOwnWindow = handle.has(CompanionAbility.REPAIR_WINDOWS)
+                        && view.session() != null
+                        && view.session().getBrokenBoards(post.windowId) > 0
+                        && nearestThreatAny(bot, view, 4.2) == null;
+                actions.setSneaking(bot, passiveReviving || canRepairOwnWindow);
+                if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
+                    aimAndShoot(handle, bot, gp, view, visibleTarget, now);
+                    handle.setLastAction("hold post " + post.label + " -> " + targetName(visibleTarget));
+                } else {
+                    smoothTurnToAngles(bot, post.yaw, post.pitch, 10.0f);
+                    handle.setLastAction(canRepairOwnWindow
+                            ? "repair post " + post.label
+                            : "hold post " + post.label);
+                }
+                return;
+            }
+        }
+
         // 6b. Active combat when a zombie is perceived in FOV / close hearing range
         if (visibleTarget != null && handle.has(CompanionAbility.SHOOT)) {
             handle.clearHuntCommit();
@@ -1079,6 +1161,35 @@ public final class CompanionBrain {
             }
         }
 
+        // 7a. Idle Window Repair (R5+ or whenever safe with no visible target / close threat):
+        //     Sneak-repair broken Park Entrance windows instead of standing around between waves!
+        final WindowDefinition idleWindow = handle.has(CompanionAbility.REPAIR_WINDOWS)
+                && !boothRound && !giantWarningNow && !centerFlooded
+                && nearestThreatAny(bot, view, 6.5) == null
+                && !navigator.hasActiveDodge(bot)
+                ? selectBrokenWindow(handle, bot, view, now) : null;
+        if (idleWindow != null) {
+            final Location target = blockCenter(bot, idleWindow.trigger());
+            final Location botLoc = bot.getLocation();
+            final double horizDist = Math.hypot(botLoc.getX() - target.getX(), botLoc.getZ() - target.getZ());
+            if (horizDist > 1.35) {
+                navigator.moveToward(bot, target, 0.70, movementSpeed(handle.tier()), 0,
+                        CompanionNavigator.NavPriority.IDLE);
+                if (!passiveReviving) {
+                    actions.setSneaking(bot, false);
+                }
+            } else {
+                navigator.brake(bot);
+                actions.setSneaking(bot, true);
+                humanGlanceScan(handle, bot, view, now);
+            }
+            handle.setLastAction("repair " + idleWindow.id());
+            return;
+        }
+        if (!passiveReviving) {
+            actions.setSneaking(bot, false);
+        }
+
         // 7. No target currently in FOV: scan around first; only hunt stragglers after
         //    4s without seeing anything when few zombies remain (no full-map wallhack!).
         //    Uses unlocked window trigger tiles when a straggler is behind a window wall
@@ -1121,26 +1232,7 @@ public final class CompanionBrain {
             handle.clearHuntCommit();
         }
 
-        // 8. Repair windows between waves / when safe
-        final WindowDefinition window = handle.has(CompanionAbility.REPAIR_WINDOWS)
-                && view.remainingZombies() <= 5
-                ? selectBrokenWindow(handle, bot, view) : null;
-        if (window != null) {
-            final Location target = blockCenter(bot, window.trigger());
-            final double distance = bot.getLocation().distance(target);
-            if (distance > 2.2) {
-                navigator.moveToward(bot, target, 1.8, movementSpeed(handle.tier()), 2,
-                        CompanionNavigator.NavPriority.IDLE);
-                if (!passiveReviving) {
-                    actions.setSneaking(bot, false);
-                }
-            } else {
-                navigator.brake(bot);
-                actions.setSneaking(bot, true);
-            }
-            handle.setLastAction("repair " + window.id());
-            return;
-        }
+        // 8. (Window repair handled in 7a above before idle glance/patrol)
         if (!passiveReviving) {
             actions.setSneaking(bot, false);
         }
@@ -3827,9 +3919,56 @@ public final class CompanionBrain {
         return base;
     }
 
+    private OpeningPost assignOpeningPost(final Player bot, final GameView view) {
+        final OpeningPost existing = openingPostAssignments.get(bot.getUniqueId());
+        if (existing != null) {
+            return existing;
+        }
+        final Set<OpeningPost> taken = new HashSet<>(openingPostAssignments.values());
+        // Randomly shuffle A/B/C first so 1-3 bots spread across A/B/C without colliding
+        // with each other or with the human player (who typically holds D); D is used for a 4th bot.
+        final List<OpeningPost> primary = new java.util.ArrayList<>(List.of(
+                OpeningPost.A, OpeningPost.B, OpeningPost.C));
+        java.util.Collections.shuffle(primary, ThreadLocalRandom.current());
+        final List<OpeningPost> order = new java.util.ArrayList<>(primary);
+        order.add(OpeningPost.D);
+
+        OpeningPost chosen = null;
+        for (final OpeningPost candidate : order) {
+            if (!taken.contains(candidate)) {
+                chosen = candidate;
+                break;
+            }
+        }
+        if (chosen == null) {
+            chosen = order.get(0);
+        }
+        openingPostAssignments.put(bot.getUniqueId(), chosen);
+        return chosen;
+    }
+
+    private void smoothTurnToAngles(final Player bot, final float targetYaw,
+                                    final float targetPitch, final float maxStepDeg) {
+        final Location loc = bot.getLocation();
+        float deltaYaw = targetYaw - loc.getYaw();
+        while (deltaYaw > 180.0f) {
+            deltaYaw -= 360.0f;
+        }
+        while (deltaYaw < -180.0f) {
+            deltaYaw += 360.0f;
+        }
+        final float stepYaw = Math.max(-maxStepDeg, Math.min(maxStepDeg, deltaYaw));
+        final float deltaPitch = targetPitch - loc.getPitch();
+        final float stepPitch = Math.max(-maxStepDeg * 0.6f, Math.min(maxStepDeg * 0.6f, deltaPitch));
+        final float newYaw = loc.getYaw() + stepYaw;
+        final float newPitch = Math.max(-89.0f, Math.min(89.0f, loc.getPitch() + stepPitch));
+        ServerPlayerInput.syncLook(bot, newYaw, newPitch);
+        navigator.syncYaw(bot, newYaw);
+    }
+
     private WindowDefinition selectBrokenWindow(final CompanionHandle handle, final Player bot,
-                                                final GameView view) {
-        if (view.map() == null) {
+                                                final GameView view, final long now) {
+        if (view.map() == null || view.session() == null) {
             return null;
         }
         final List<WindowDefinition> broken = view.map().windows().stream()
@@ -3838,15 +3977,24 @@ public final class CompanionBrain {
                 .filter(w -> w.area() == null || w.area().isBlank()
                         || "park_entrance".equalsIgnoreCase(w.area()))
                 .filter(w -> !CompanionNavigator.isInOuterArea(w.trigger().centerX(), w.trigger().centerZ()))
-                .filter(w -> bot.getLocation().distanceSquared(blockCenter(bot, w.trigger())) <= 24.0 * 24.0)
+                .filter(w -> bot.getLocation().distanceSquared(blockCenter(bot, w.trigger())) <= 32.0 * 32.0)
                 .sorted(Comparator.comparingDouble(w ->
                         bot.getLocation().distanceSquared(blockCenter(bot, w.trigger()))))
                 .toList();
         if (broken.isEmpty()) {
             return null;
         }
-        final int pick = Math.min(broken.size() - 1, Math.max(0, handle.slot() - 1));
-        return broken.get(pick);
+        // Prefer a broken window not already reserved by another bot (WindowRepairRules allows 1 repairer/window)
+        for (final WindowDefinition candidate : broken) {
+            final BotReservation res = windowRepairReservations.get(candidate.id());
+            if (res == null || now > res.untilMillis || res.botId.equals(bot.getUniqueId())) {
+                final double distSq = bot.getLocation().distanceSquared(blockCenter(bot, candidate.trigger()));
+                windowRepairReservations.put(candidate.id(),
+                        new BotReservation(bot.getUniqueId(), distSq, now + 1_500L));
+                return candidate;
+            }
+        }
+        return null;
     }
 
     /**
