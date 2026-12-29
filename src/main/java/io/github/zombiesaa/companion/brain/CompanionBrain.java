@@ -888,14 +888,17 @@ public final class CompanionBrain {
                 bot.getLocation().distanceSquared(powerUp.getLocation()), now)) {
             handle.beginPowerUpChase(powerUp.getUniqueId(), now);
             final boolean jumpedStuck = handle.recordPowerUpChaseJump(
-                    powerUp.getUniqueId(), bot.getLocation(), bot.isOnGround());
-            if (jumpedStuck || now - handle.powerUpChaseSinceMillis() > 6_000L) {
+                    powerUp.getUniqueId(), bot.getLocation(), powerUp.getLocation(),
+                    bot.isOnGround(), bot.getVelocity().getY());
+            if (jumpedStuck) {
                 handle.abandonPowerUp(powerUp.getUniqueId());
                 handle.clearPowerUpChase();
                 releasePowerUpReservation(powerUp.getUniqueId(), bot.getUniqueId());
-                if (!jumpedStuck) {
-                    handle.setNextPowerUpAtMillis(now + 8_000L);
-                }
+            } else if (now - handle.powerUpChaseSinceMillis() > 8_000L) {
+                // Temporary backoff only — NEVER permanently abandon a reachable Power-Up on timeout!
+                handle.clearPowerUpChase();
+                releasePowerUpReservation(powerUp.getUniqueId(), bot.getUniqueId());
+                handle.setNextPowerUpAtMillis(now + 3_000L);
             } else {
                 navigator.moveToward(bot, powerUp.getLocation(), 0.25, movementSpeed(handle.tier()), 0,
                         CompanionNavigator.NavPriority.OBJECTIVE);
@@ -3837,12 +3840,23 @@ public final class CompanionBrain {
             }
             final double halfWidth = mob.getWidth() * 0.5;
             final boolean highThreat = mob.getType() == EntityType.GIANT || isLateHighThreatMob(mob);
-            // 1. Guarding near the Power-Up itself (Giants / high-threats guard a 10m radius, matching AiPlan!)
-            final double guardRadius = highThreat ? 10.0 : (3.8 + halfWidth);
+            final boolean isBlob = mob instanceof Slime;
+            // 1. Guarding near the Power-Up itself:
+            //    - Giants / high-threats: 10m; Blobs: 3.4m + halfWidth (avoid bumping farmed Blobs);
+            //    - Ordinary zombies: only block if practically standing ON the drop (<= 2.0m) AND
+            //      NOT behind a window barricade (so zombies inside a window never block an outside drop!).
+            if (!highThreat && !isBlob) {
+                if (mob.getLocation().distanceSquared(drop) <= (2.0 + halfWidth) * (2.0 + halfWidth)
+                        && bot.hasLineOfSight(mob)) {
+                    return true;
+                }
+                continue;
+            }
+            final double guardRadius = highThreat ? 10.0 : (3.4 + halfWidth);
             if (mob.getLocation().distanceSquared(drop) <= guardRadius * guardRadius) {
                 return true;
             }
-            // 2. Blocking the straight corridor between bot and Power-Up
+            // 2. Blocking the straight corridor between bot and Power-Up (only for high threats & Blobs)
             if (segLen > 0.5) {
                 final double relX = mob.getLocation().getX() - from.getX();
                 final double relZ = mob.getLocation().getZ() - from.getZ();
@@ -3884,7 +3898,7 @@ public final class CompanionBrain {
         if (lookDir.lengthSquared() > 0.0001) {
             lookDir.normalize();
         }
-        for (final Entity entity : bot.getWorld().getNearbyEntities(bot.getLocation(), 26.0, 5.0, 26.0)) {
+        for (final Entity entity : bot.getWorld().getNearbyEntities(bot.getLocation(), 34.0, 5.0, 34.0)) {
             if (!(entity instanceof Item item) || !item.isValid() || item.isDead()
                     || !actions.isPowerUpItem(item)
                     || handle.isPowerUpAbandoned(item.getUniqueId())) {
@@ -3893,23 +3907,26 @@ public final class CompanionBrain {
             if (Math.abs(item.getLocation().getY() - bot.getLocation().getY()) > 2.5) {
                 continue;
             }
-            if (!bot.hasLineOfSight(item)) {
-                continue;
-            }
             final double distSq = item.getLocation().distanceSquared(bot.getLocation());
             final boolean inParkEntrance = !CompanionNavigator.isInOuterArea(
                     item.getLocation().getX(), item.getLocation().getZ());
-            final boolean blinking = item.getTicksLived() >= 400;
-            // Notice Power-Ups within 5.5m hearing, OR blinking/mid-range (<= 14m) Park Entrance drops
-            // with direct LOS (hologram/glow cue), OR any Power-Up inside the front FOV cone!
-            final boolean peripheralCue = inParkEntrance && (blinking || distSq <= 14.0 * 14.0);
-            if (!peripheralCue && distSq > HEARING_RADIUS * HEARING_RADIUS) {
-                final Vector toItem = item.getLocation().toVector()
-                        .subtract(bot.getLocation().toVector()).setY(0);
-                if (toItem.lengthSquared() > 0.0001) {
-                    toItem.normalize();
-                    if (lookDir.dot(toItem) < halfFovCos) {
-                        continue; // Outside current FOV
+            final boolean blinking = item.getTicksLived() >= 360;
+            // Park Entrance Power-Ups (which emit glowing holograms/particles in the open plaza) are
+            // noticed within 26m even if a flowerbed/slab slightly clips low-height raytrace or behind back;
+            // outer-area Power-Ups still require direct LOS + FOV/hearing.
+            final boolean openPlazaCue = inParkEntrance && (blinking || distSq <= 26.0 * 26.0);
+            if (!openPlazaCue) {
+                if (!bot.hasLineOfSight(item)) {
+                    continue;
+                }
+                if (distSq > HEARING_RADIUS * HEARING_RADIUS) {
+                    final Vector toItem = item.getLocation().toVector()
+                            .subtract(bot.getLocation().toVector()).setY(0);
+                    if (toItem.lengthSquared() > 0.0001) {
+                        toItem.normalize();
+                        if (lookDir.dot(toItem) < halfFovCos) {
+                            continue; // Outside current FOV
+                        }
                     }
                 }
             }
