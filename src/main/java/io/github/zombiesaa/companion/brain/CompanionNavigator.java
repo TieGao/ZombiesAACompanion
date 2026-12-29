@@ -779,16 +779,24 @@ public final class CompanionNavigator {
     }
 
     /**
-     * True when (x, z) lies inside one of the 3 outer areas of Alien Arcadium
-     * (Roller Coaster x < -12.0, Ferris Wheel x > 12.5 & z > 17.5, Bumper Cars x > 12.5 & z < 10.5)
-     * rather than the main Park Entrance plaza around (0, 72, 12).
+     * True when (x, z) lies inside one of the 3 paid outer areas of Alien Arcadium
+     * (Roller Coaster x < -13.5 & z >= 18, Ferris Wheel x > 12.5 & z > 17.5,
+     * Bumper Cars x > 12.5 & z < 10.5) rather than the Park Entrance hub
+     * (AARegions: x in [-14, 14], z in [-15, 28]).
      */
     static boolean isInOuterArea(final double x, final double z) {
-        return x < -12.0
-                || x > 16.5
-                || z < -4.0
-                || (Math.abs(x) <= 5.5 && z <= -1.5)
+        return (x < -13.5 && z >= 18.0)
+                || x > 14.5
                 || (x > 12.5 && (z > 17.5 || z < 10.5));
+    }
+
+    /**
+     * True when (x, z) lies in the narrow Park Entrance front-gate dead-end alcove
+     * around (0, 71, -6) .. (0, 70, -10). Only avoided on Blob rounds so early and
+     * non-Blob rounds can freely pick up Power-Ups and fight near the front gate.
+     */
+    static boolean isInEntranceGateAlcove(final double x, final double z) {
+        return Math.abs(x) <= 5.5 && z <= -1.5;
     }
 
     private static double angularSpread(final List<Double> angles) {

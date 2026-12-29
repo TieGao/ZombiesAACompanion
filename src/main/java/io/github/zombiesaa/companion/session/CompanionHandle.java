@@ -231,12 +231,21 @@ public final class CompanionHandle {
     }
 
     /**
-     * Tracks repeated jumps near the same spot while chasing a Power-Up (e.g. dropped behind a window).
-     * Returns {@code true} once the bot has jumped at least 2 times near the same spot, marking the
-     * Power-Up permanently abandoned as unreachable.
+     * Tracks repeated upward jumps right beside the Power-Up (e.g. dropped behind a window barricade).
+     * Only counts genuine upward jumps ({@code vy > 0.22}) while within 3.5m of the item and within
+     * 1.5m of the same spot, so stepping over flowerbed curbs/slabs en route never falsely abandons!
      */
-    public boolean recordPowerUpChaseJump(final UUID entityId, final Location botLoc, final boolean onGround) {
-        if (entityId == null || botLoc == null) {
+    public boolean recordPowerUpChaseJump(final UUID entityId, final Location botLoc,
+                                          final Location itemLoc, final boolean onGround,
+                                          final double velY) {
+        if (entityId == null || botLoc == null || itemLoc == null) {
+            return false;
+        }
+        // Only treat repeated jumping as "stuck at window" when already right next to the Power-Up (<= 3.5m)
+        if (botLoc.distanceSquared(itemLoc) > 3.5 * 3.5) {
+            powerUpJumpAnchor = null;
+            powerUpSameSpotJumps = 0;
+            powerUpWasAirborne = !onGround;
             return false;
         }
         if (!entityId.equals(powerUpJumpTrackedId) || powerUpJumpAnchor == null
@@ -256,7 +265,7 @@ public final class CompanionHandle {
             return false;
         }
         final boolean airborne = !onGround;
-        if (airborne && !powerUpWasAirborne) {
+        if (airborne && !powerUpWasAirborne && velY > 0.22) {
             powerUpSameSpotJumps++;
         }
         powerUpWasAirborne = airborne;
