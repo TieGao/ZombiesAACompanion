@@ -109,6 +109,14 @@ public final class CompanionBrain {
     private static final double ARENA_CENTER_X = 0.0;
     private static final double ARENA_CENTER_Y = 72.0;
     private static final double ARENA_CENTER_Z = 12.0;
+    // Roller Coaster fallback refuge when Blobs flood Park Entrance center (-24, 71, 32 chest)
+    // and Giant-blocking awning shelter (-24, 71, 25 light gray carpet)
+    private static final double RC_BLOB_REFUGE_X = -24.0;
+    private static final double RC_BLOB_REFUGE_Y = 71.0;
+    private static final double RC_BLOB_REFUGE_Z = 31.0;
+    private static final double RC_GIANT_AWNING_X = -24.0;
+    private static final double RC_GIANT_AWNING_Y = 71.0;
+    private static final double RC_GIANT_AWNING_Z = 25.0;
     private static final int BOOTH_START_ROUND = 40;
     private static final double BOOTH_APPROACH_X = 13.2;
     private static final double BOOTH_APPROACH_Y = 71.0;
@@ -500,7 +508,7 @@ public final class CompanionBrain {
                 && view.session().isPowerUpActive(PowerUpType.SHOPPING_SPREE, now);
         if (shoppingSpree) {
             final boolean spreeNeedsBoost = handle.isSupportHealer()
-                    ? (round < 30 && gp.getSkill() != SkillType.HEAL)
+                    ? (!ownsFamily(bot, WeaponFamily.ZAPPER) || (round < 30 && gp.getSkill() != SkillType.HEAL))
                     : !hasGraduatedLoadout(bot, gp);
             if (spreeNeedsBoost && handle.chestDesire() < 25) {
                 handle.adjustChestDesire(25 - handle.chestDesire()); // 100G Spree is cheap enough to try rolling
@@ -841,7 +849,7 @@ public final class CompanionBrain {
         // Healers also take advantage of 100G Spree rolls if they still lack Heal skill (or < R25 without Zapper).
         final boolean spreeUsefulForRole = !handle.isSupportHealer()
                 ? !hasGraduatedLoadout(bot, gp)
-                : (gp.getSkill() != SkillType.HEAL || (round < 25 && !ownsFamily(bot, WeaponFamily.ZAPPER)));
+                : (!ownsFamily(bot, WeaponFamily.ZAPPER) || gp.getSkill() != SkillType.HEAL);
         if (shoppingSpree && handle.has(CompanionAbility.LUCKY_CHEST) && spreeUsefulForRole) {
             if (tryShoppingSpreeRush(handle, bot, gp, view, now, visibleTarget, holdFire)) {
                 announceStage(handle, bot, gp, view, now,
@@ -913,15 +921,33 @@ public final class CompanionBrain {
 
         // 6a. Giant-round spawn-point evacuation (synced from AiPlan, escalated during 9s warning lead):
         final double giantEvacRadius = giantWarningNow ? 12.5 : 10.5;
+        final boolean centerFlooded = isCenterFloodedByBlobs(view);
         if (shouldAvoidGiantSpawns(view, round) && isNearAnyGiantSpawn(bot.getLocation(), view, giantEvacRadius)) {
-            final Location safeAnchor = new Location(bot.getWorld(),
-                    GIANT_SAFE_ANCHOR_X, GIANT_SAFE_ANCHOR_Y, GIANT_SAFE_ANCHOR_Z);
+            final Location safeAnchor = (coasterOpenNow && (centerFlooded || hasAnyLiveGiant(view)))
+                    ? new Location(bot.getWorld(), RC_GIANT_AWNING_X, RC_GIANT_AWNING_Y, RC_GIANT_AWNING_Z)
+                    : new Location(bot.getWorld(), GIANT_SAFE_ANCHOR_X, GIANT_SAFE_ANCHOR_Y, GIANT_SAFE_ANCHOR_Z);
             navigator.moveToward(bot, safeAnchor, 2.5, movementSpeed(handle.tier()), 2);
             if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
                 aimAndShoot(handle, bot, gp, view, visibleTarget, now);
             }
             handle.setLastAction(giantWarningNow ? "evacuate giant warning" : "evacuate giant spawn");
             return;
+        }
+        // When Blobs flood Park Entrance center & Roller Coaster is open, prefer the Roller Coaster refuge
+        // (-24, 71, 31 near chest; or -24, 71, 25 awning if a Giant is live) instead of getting boxed in center!
+        if (coasterOpenNow && centerFlooded) {
+            final boolean giantLive = hasAnyLiveGiant(view);
+            final Location refuge = giantLive
+                    ? new Location(bot.getWorld(), RC_GIANT_AWNING_X, RC_GIANT_AWNING_Y, RC_GIANT_AWNING_Z)
+                    : new Location(bot.getWorld(), RC_BLOB_REFUGE_X, RC_BLOB_REFUGE_Y, RC_BLOB_REFUGE_Z);
+            if (bot.getLocation().distance(refuge) > 5.5 && !hasAnyThreatWithinEdge(bot, view, 3.2)) {
+                navigator.moveToward(bot, refuge, 3.0, movementSpeed(handle.tier()), 2);
+                if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
+                    aimAndShoot(handle, bot, gp, view, visibleTarget, now);
+                }
+                handle.setLastAction(giantLive ? "rc giant shelter" : "rc blob refuge");
+                return;
+            }
         }
 
         // 6b. Active combat when a zombie is perceived in FOV / close hearing range
@@ -1023,7 +1049,7 @@ public final class CompanionBrain {
                 // Do not camp/patrol in the 3 outer areas (Roller Coaster / Ferris Wheel / Bumper Cars):
                 // smoothly return to Park Entrance arena center (0, 72, 12) when no shop/chest task is active!
                 final Location curLoc = bot.getLocation();
-                if (CompanionNavigator.isInOuterArea(curLoc.getX(), curLoc.getZ())) {
+                if (!centerFlooded && CompanionNavigator.isInOuterArea(curLoc.getX(), curLoc.getZ())) {
                     navigator.moveToward(bot, new Location(bot.getWorld(),
                                     ARENA_CENTER_X, 71.0, ARENA_CENTER_Z),
                             5.5, movementSpeed(handle.tier()) * 0.92, 2);
@@ -1083,8 +1109,9 @@ public final class CompanionBrain {
         }
 
         // Never linger/patrol inside the 3 outer areas (Roller Coaster / Ferris Wheel / Bumper Cars):
-        // return to Park Entrance arena center (0, 72, 12) once shopping/upgrading is done!
-        if (CompanionNavigator.isInOuterArea(bot.getLocation().getX(), bot.getLocation().getZ())) {
+        // return to Park Entrance arena center (0, 72, 12) once shopping/upgrading is done
+        // (unless Park Entrance center is flooded with Blobs and we are sheltering in Roller Coaster!).
+        if (!centerFlooded && CompanionNavigator.isInOuterArea(bot.getLocation().getX(), bot.getLocation().getZ())) {
             navigator.moveToward(bot, new Location(bot.getWorld(), ARENA_CENTER_X, 71.0, ARENA_CENTER_Z),
                     5.5, movementSpeed(handle.tier()) * 0.92, 2);
             handle.setLastAction("return arena center");
@@ -1092,6 +1119,41 @@ public final class CompanionBrain {
         }
         navigator.brake(bot);
         handle.setLastAction("patrol");
+    }
+
+    /** True when Slime/Magma Blobs are flooding the Park Entrance center around (0, 72, 12). */
+    private boolean isCenterFloodedByBlobs(final GameView view) {
+        if (view == null || view.liveZombies().isEmpty()) {
+            return false;
+        }
+        int blobsNearCenter = 0;
+        int largeBlobsNearCenter = 0;
+        for (final LivingEntity mob : view.liveZombies()) {
+            if (mob == null || !mob.isValid() || mob.isDead() || !(mob instanceof Slime)) {
+                continue;
+            }
+            final double dx = mob.getLocation().getX() - ARENA_CENTER_X;
+            final double dz = mob.getLocation().getZ() - ARENA_CENTER_Z;
+            if (dx * dx + dz * dz <= 13.5 * 13.5) {
+                blobsNearCenter++;
+                if (mob.getWidth() >= 1.8) {
+                    largeBlobsNearCenter++;
+                }
+            }
+        }
+        return blobsNearCenter >= 4 || largeBlobsNearCenter >= 2;
+    }
+
+    private boolean hasAnyLiveGiant(final GameView view) {
+        if (view == null) {
+            return false;
+        }
+        for (final LivingEntity mob : view.liveZombies()) {
+            if (mob != null && mob.isValid() && !mob.isDead() && mob.getType() == EntityType.GIANT) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // ------------------------------------------------------------ Grandmaster Late-Game Booth Tactics (R40-R105)
@@ -1519,7 +1581,7 @@ public final class CompanionBrain {
             if (!hasZapper) {
                 anyMissingZapper = true;
             }
-            if (!h.isSupportHealer() && !weaponGrad) {
+            if ((!h.isSupportHealer() && !weaponGrad) || !hasZapper) {
                 anyMissingGraduatedWeapons = true;
             }
             // Comeback clause: if a Support Healer hasn't locked into healer perks yet
@@ -2462,9 +2524,10 @@ public final class CompanionBrain {
         //        another bot already took the unique Healer slot); once Zapper is secured,
         //        rolls for Lightning Rod only while desire > 0, then moves on to Ultimate/Perks/Armor.
         final boolean hasZapperNow = ownsFamily(bot, WeaponFamily.ZAPPER);
-        final boolean needChestRoll = handle.isSupportHealer()
+        final boolean needChestRoll = !hasZapperNow
+                || (handle.isSupportHealer()
                 ? (round < 30 && gp.getSkill() != SkillType.HEAL && handle.chestDesire() > 0)
-                : (!hasZapperNow || (!hasGraduatedLoadout(bot, gp) && handle.chestDesire() > 0));
+                : (!hasGraduatedLoadout(bot, gp) && handle.chestDesire() > 0));
         if (handle.has(CompanionAbility.LUCKY_CHEST) && needChestRoll) {
             // Do not fight with urgent main-gun ammo refill! Finish refilling before rolling again.
             if (handle.has(CompanionAbility.AUTO_REFILL)
@@ -2485,7 +2548,9 @@ public final class CompanionBrain {
                         aimAndShoot(handle, bot, gp, view, threat, now);
                     }
                     announceStage(handle, bot, gp, view, now,
-                            handle.isSupportHealer() ? "奶妈位：抽治疗术" : "刷幸运箱冲电击枪+电击棒");
+                            handle.isSupportHealer()
+                                    ? (!hasZapperNow ? "奶妈位：补抽电击枪" : "奶妈位：抽治疗术")
+                                    : "刷幸运箱冲电击枪+电击棒");
                     if (bot.getLocation().distance(stand) > 2.8) {
                         navigator.moveToward(bot, stand, 0.8, movementSpeed(handle.tier()), 0);
                         handle.setLastAction("go farm lucky chest");
