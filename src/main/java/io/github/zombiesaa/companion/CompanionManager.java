@@ -342,14 +342,18 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
             syncAllCompanionPrefixes();
         }
         final List<Player> onlineCompanions = new ArrayList<>(active.size());
+        final java.util.Set<UUID> traineeIds = new java.util.HashSet<>();
         for (final CompanionHandle handle : active.values()) {
             final Player p = Bukkit.getPlayer(handle.uuid());
             if (p != null && p.isOnline()) {
                 onlineCompanions.add(p);
+                if (handle.tier() == CompanionTier.LOW) {
+                    traineeIds.add(p.getUniqueId());
+                }
             }
         }
         navigator.updateFrameContext(collectClosedDoorBlocks(view), onlineCompanions,
-                brain.collectBlobDangerZones(view, now));
+                brain.collectBlobDangerZones(view, now), traineeIds);
         brain.updateSquadContext(view, active.values(), now);
 
         final List<Integer> dead = new ArrayList<>();

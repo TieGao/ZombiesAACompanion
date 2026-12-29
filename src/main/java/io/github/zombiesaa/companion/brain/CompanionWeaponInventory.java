@@ -353,17 +353,36 @@ final class CompanionWeaponInventory {
                                  final long now, final boolean instaKill,
                                  final boolean avoidZapperSplash) {
         if (!handle.has(CompanionAbility.WEAPON_SWITCH)) {
+            // Trainee (LOW) bots LOVE Flamethrower: if they own one with ammo, pull it out!
+            if (handle.tier() == io.github.zombiesaa.companion.model.CompanionTier.LOW) {
+                for (int slot = 1; slot <= 3; slot++) {
+                    final WeaponType flamethrower = actions.weaponOf(bot.getInventory().getItem(slot));
+                    if (flamethrower != null && flamethrower.getFamily() == WeaponFamily.FLAMETHROWER) {
+                        final WeaponState st = gp.getWeapon(flamethrower);
+                        if (st != null && (st.getAmmoInMagazine() + st.getReserveAmmo()) > 0) {
+                            selectHotbarSync(actions, bot, slot);
+                            return flamethrower;
+                        }
+                    }
+                }
+            }
             final WeaponType held = actions.weaponOf(bot.getInventory().getItem(
                     bot.getInventory().getHeldItemSlot()));
             if (held != null && held.isFirearm()) {
-                ServerPlayerInput.syncHeldItem(bot, bot.getInventory().getHeldItemSlot());
-                return held;
+                final WeaponState heldState = gp.getWeapon(held);
+                if (heldState != null && (heldState.getAmmoInMagazine() + heldState.getReserveAmmo()) > 0) {
+                    ServerPlayerInput.syncHeldItem(bot, bot.getInventory().getHeldItemSlot());
+                    return held;
+                }
             }
-            for (int slot = 0; slot < 9; slot++) {
-                final WeaponType pistol = actions.weaponOf(bot.getInventory().getItem(slot));
-                if (pistol == WeaponType.PISTOL) {
-                    selectHotbarSync(actions, bot, slot);
-                    return pistol;
+            for (int slot = 1; slot <= 3; slot++) {
+                final WeaponType gun = actions.weaponOf(bot.getInventory().getItem(slot));
+                if (gun != null && gun.isFirearm()) {
+                    final WeaponState st = gp.getWeapon(gun);
+                    if (st != null && (st.getAmmoInMagazine() + st.getReserveAmmo()) > 0) {
+                        selectHotbarSync(actions, bot, slot);
+                        return gun;
+                    }
                 }
             }
             return null;

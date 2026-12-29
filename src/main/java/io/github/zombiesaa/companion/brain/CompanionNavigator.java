@@ -126,18 +126,27 @@ public final class CompanionNavigator {
     private Set<Long> closedDoorBlocks = Set.of();
     private List<Player> activeCompanions = List.of();
     private List<DangerZone> dangerZones = List.of();
+    private Set<UUID> ignoreDangerZoneBots = Set.of();
 
     public void updateFrameContext(final Set<Long> closedDoorBlocks,
                                    final List<Player> activeCompanions) {
-        updateFrameContext(closedDoorBlocks, activeCompanions, List.of());
+        updateFrameContext(closedDoorBlocks, activeCompanions, List.of(), Set.of());
     }
 
     public void updateFrameContext(final Set<Long> closedDoorBlocks,
                                    final List<Player> activeCompanions,
                                    final List<DangerZone> dangerZones) {
+        updateFrameContext(closedDoorBlocks, activeCompanions, dangerZones, Set.of());
+    }
+
+    public void updateFrameContext(final Set<Long> closedDoorBlocks,
+                                   final List<Player> activeCompanions,
+                                   final List<DangerZone> dangerZones,
+                                   final Set<UUID> ignoreDangerZoneBots) {
         this.closedDoorBlocks = closedDoorBlocks == null ? Set.of() : closedDoorBlocks;
         this.activeCompanions = activeCompanions == null ? List.of() : activeCompanions;
         this.dangerZones = dangerZones == null ? List.of() : dangerZones;
+        this.ignoreDangerZoneBots = ignoreDangerZoneBots == null ? Set.of() : ignoreDangerZoneBots;
     }
 
     /** Returns true if walls/doors block at least half of compass escape directions (wall-pinned or cornered). */
@@ -1277,8 +1286,9 @@ public final class CompanionNavigator {
                 reserved.merge(key, 1, Integer::sum);
             }
         }
+        final boolean ignoreDanger = ignoreDangerZoneBots.contains(selfId);
         return new PathContext(closedDoorBlocks, allies, reserved,
-                urgent ? List.of() : dangerZones, goalRange, true);
+                (urgent || ignoreDanger) ? List.of() : dangerZones, goalRange, true);
     }
 
     private boolean isUpcomingPathInDanger(final PathState state) {
@@ -1304,7 +1314,7 @@ public final class CompanionNavigator {
     }
 
     private Vector computeDangerZonePush(final Player self) {
-        if (dangerZones.isEmpty()) {
+        if (dangerZones.isEmpty() || (self != null && ignoreDangerZoneBots.contains(self.getUniqueId()))) {
             return new Vector(0.0, 0.0, 0.0);
         }
         final Location loc = self.getLocation();

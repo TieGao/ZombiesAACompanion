@@ -730,7 +730,8 @@ public final class CompanionBrain {
         final boolean yieldingForDoorFund = handle.tier() == CompanionTier.EXTREME
                 && doorFundCarrierUuid != null && !isDoorFundCarrier;
         final boolean saveOneActive = (handle.saveOneRound() == round)
-                || (shoppingSpree && !hasGraduatedLoadout(bot, gp)
+                || (handle.tier() != CompanionTier.LOW
+                && shoppingSpree && !hasGraduatedLoadout(bot, gp)
                 && (coasterOpenNow || gp.getGold() >= DOOR_ROLLER_COASTER_COST));
         final boolean holdFireForSaveOne = saveOneActive && view.remainingZombies() <= 1;
         final double selfHealthRatio = bot.getHealth() / Math.max(1.0, bot.getMaxHealth());
@@ -910,7 +911,7 @@ public final class CompanionBrain {
         // If a protected Blob closes in (e.g. blocking a shop or corridor), IMMEDIATELY
         // abandon the current non-survival goal, raise directional Knife-Block when about
         // to be hit, and retreat cleanly away from the Blob instead of walking into it or killing it!
-        final LivingEntity closeFarmedBlob = !boothRound
+        final LivingEntity closeFarmedBlob = (!boothRound && handle.tier() != CompanionTier.LOW)
                 ? nearestProtectedBlobByEdge(bot, view, instaKill, 3.4) : null;
         if (closeFarmedBlob != null) {
             final double blobEdgeDist = edgeDistance(bot, closeFarmedBlob);
@@ -2266,7 +2267,7 @@ public final class CompanionBrain {
 
         for (final CompanionHandle h : handles) {
             h.setEconomyYielding(false);
-            if (!allowHealerRole) {
+            if (!allowHealerRole || h.tier() == CompanionTier.LOW) {
                 h.setSupportHealer(false);
             }
             final Player bot = Bukkit.getPlayer(h.uuid());
@@ -2302,7 +2303,8 @@ public final class CompanionBrain {
             // add a small tie-breaker if the bot already bought QUICK_FIRE so we avoid wasting gold replacing perks.
             final double weaponScore = CompanionWeaponInventory.weaponOnlyPowerScore(actions, bot, gp)
                     + (gp.hasPerk(PerkType.QUICK_FIRE) ? 35.0 : 0.0);
-            if (allowHealerRole && !h.isSupportHealer() && round >= 25 && !coreGrad && !weaponGrad
+            if (allowHealerRole && h.tier() != CompanionTier.LOW
+                    && !h.isSupportHealer() && round >= 25 && !coreGrad && !weaponGrad
                     && weaponScore < lowestUngraduatedWeaponScore) {
                 lowestUngraduatedWeaponScore = weaponScore;
                 lowestUngraduatedR25 = h;
@@ -3888,16 +3890,17 @@ public final class CompanionBrain {
         if (lookDir.lengthSquared() > 0.0001) {
             lookDir.normalize();
         }
+        final boolean isTrainee = handle.tier() == CompanionTier.LOW;
         final List<LivingEntity> candidates = view.liveZombies().stream()
                 .filter(e -> e != null && e.isValid() && !e.isDead()
                         && e.getWorld().equals(bot.getWorld()))
                 .filter(e -> e.getLocation().distanceSquared(bot.getLocation()) <= 40.0 * 40.0)
                 .filter(e -> bot.hasLineOfSight(e)
-                        || (isCubeBlob(e)
+                        || (!isTrainee && isCubeBlob(e)
                         && CompanionShotSimulator.findBestAimPoint(bot, e, 32.0, 0.35, false) != null))
                 .filter(e -> isWithinPerception(bot, lookDir, halfFovCos, e))
-                .filter(e -> !shouldHoldFireForBlob(e, bot, view, instaKill))
-                .filter(e -> !isShotBlockedByProtectedBlob(bot,
+                .filter(e -> isTrainee || !shouldHoldFireForBlob(e, bot, view, instaKill))
+                .filter(e -> isTrainee || !isShotBlockedByProtectedBlob(bot,
                         e.getLocation().add(0.0, e.getHeight() * 0.55, 0.0), e, view, instaKill, 1.2))
                 .toList();
         if (candidates.isEmpty()) {
@@ -3907,6 +3910,15 @@ public final class CompanionBrain {
         double bestScore = Double.NEGATIVE_INFINITY;
         for (final LivingEntity mob : candidates) {
             final double dist = bot.getLocation().distance(mob.getLocation());
+            if (isTrainee) {
+                // Trainee (LOW) simply shoots whichever visible mob is closest (no Giant/ranged priority or squad split-fire!)
+                final double score = -dist;
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = mob;
+                }
+                continue;
+            }
             double score = 30.0 - dist;
             if (mob.getType() == EntityType.GIANT) {
                 score += 22.0;
@@ -6066,15 +6078,17 @@ public final class CompanionBrain {
             }
             handle.setLastYieldShotAtMillis(now);
         }
+        final boolean isTrainee = handle.tier() == CompanionTier.LOW;
         // Hard guard: never shoot a protected Blob (growing Blob, or any economy Blob during Insta-Kill)
-        if (shouldHoldFireForBlob(target, bot, view, instaKill)) {
+        // Trainee (LOW) bots don't understand Blob farming and shoot Blobs on sight!
+        if (!isTrainee && shouldHoldFireForBlob(target, bot, view, instaKill)) {
             return false;
         }
         actions.clearActiveItem(bot);
         final Location eye = bot.getEyeLocation();
         final Location aimPoint = simulatedAim;
         // Avoid Zapper chain lightning (6.0m radius + hitbox margin) splashing onto protected Blobs!
-        final boolean avoidZapperSplash = hasProtectedBlobNear(
+        final boolean avoidZapperSplash = !isTrainee && hasProtectedBlobNear(
                 target.getLocation(), bot, view, instaKill, 6.5);
         final WeaponType weapon = bestWeapon(handle, bot, gp, view, target, aimPoint,
                 now, instaKill, avoidZapperSplash);
@@ -6082,7 +6096,7 @@ public final class CompanionBrain {
             return false;
         }
         // Final hard ray-block check using the selected weapon's actual spread cone!
-        if (isShotBlockedByProtectedBlob(bot, aimPoint, target, view, instaKill,
+        if (!isTrainee && isShotBlockedByProtectedBlob(bot, aimPoint, target, view, instaKill,
                 weapon.getSpreadDegrees() + 0.8)) {
             return false;
         }
@@ -6143,14 +6157,17 @@ public final class CompanionBrain {
         }
         // Pre-shot bullet simulation along the bot's actual post-turn ray (mirrors ShotSimulator + WeaponFxService):
         // never waste rounds into booth walls/awnings when the actual bullet ray misses all hostiles!
-        final Vector shotDir = atomicSnap
-                ? direction.toVector().normalize()
-                : bot.getEyeLocation().getDirection();
-        final CompanionShotSimulator.ShotResult sim = CompanionShotSimulator.simulateShot(
-                bot, weapon, shotDir, view.liveZombies());
-        if (!sim.hitsAny()) {
-            handle.setLastAction("hold shot (blocked)");
-            return false;
+        // Trainee (LOW) bots skip bullet ray-simulation and occasionally waste shots into walls/fences.
+        if (!isTrainee) {
+            final Vector shotDir = atomicSnap
+                    ? direction.toVector().normalize()
+                    : bot.getEyeLocation().getDirection();
+            final CompanionShotSimulator.ShotResult sim = CompanionShotSimulator.simulateShot(
+                    bot, weapon, shotDir, view.liveZombies());
+            if (!sim.hitsAny()) {
+                handle.setLastAction("hold shot (blocked)");
+                return false;
+            }
         }
 
         actions.fire(bot, weapon.getId());
