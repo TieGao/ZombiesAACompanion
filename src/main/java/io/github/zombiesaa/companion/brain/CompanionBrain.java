@@ -232,6 +232,7 @@ public final class CompanionBrain {
     private final Map<UUID, OpeningPost> openingPostAssignments = new HashMap<>();
     private final Map<UUID, WorldEnderSpot> worldEnderSpotAssignments = new HashMap<>();
     private final Map<UUID, Integer> giantPreAimAssignments = new HashMap<>();
+    private final Map<UUID, String> roundStartWindowPreAim = new HashMap<>();
     private final Map<UUID, String> traineeWindowClaims = new HashMap<>();
     private final Set<UUID> grandmasterUuids = new HashSet<>();
     private final Map<UUID, UUID> activeReviversByTarget = new HashMap<>();
@@ -468,6 +469,7 @@ public final class CompanionBrain {
         openingPostAssignments.clear();
         worldEnderSpotAssignments.clear();
         giantPreAimAssignments.clear();
+        roundStartWindowPreAim.clear();
         traineeWindowClaims.clear();
         grandmasterUuids.clear();
         activeReviversByTarget.clear();
@@ -546,6 +548,7 @@ public final class CompanionBrain {
             allRemainingSpawnedSinceMillis = 0L;
             sawLiveZombieInTrackedRound = false;
             giantPreAimAssignments.clear();
+        roundStartWindowPreAim.clear();
             announceGrandmasterSpecialRound(view, handles, curRound);
         }
         final int remaining = view.remainingZombies();
@@ -1316,6 +1319,21 @@ public final class CompanionBrain {
                     smoothTurnToAngles(bot, post.yaw, post.pitch, 10.0f);
                     handle.setLastAction("hold post " + post.label);
                 }
+                return;
+            }
+        }
+
+        // 6a-window-preaim. Round-start Park Entrance window pre-aim (EXTREME / HIGH only;
+        // strictly LOWER priority than Giant pre-aim above!):
+        // At the start of each round (before any zombie enters FOV, up to 10s), each EXTREME/HIGH bot
+        // picks a random non-repeating visible Park Entrance window and smoothly pre-aims it.
+        if ((handle.tier() == CompanionTier.EXTREME || handle.tier() == CompanionTier.HIGH)
+                && firstShoppingSpreeTriggered
+                && !giantWarningNow && !boothRound && !worldEnderRound && !survivalThreatened
+                && visibleTarget == null && !isOutsideParkEntrance(view, bot.getLocation())
+                && roundStartedAtMillis > 0L && (now - roundStartedAtMillis) <= 10_000L) {
+            if (tryPreAimRoundStartParkWindow(handle, bot, view)) {
+                handle.setLastAction("pre-aim round window");
                 return;
             }
         }
@@ -6124,6 +6142,63 @@ public final class CompanionBrain {
             }
         }
         return false;
+    }
+
+    /**
+     * Round-start pre-aim for EXTREME / HIGH bots: picks a random non-repeating Park Entrance window
+     * that is genuinely visible in line-of-sight and smoothly aims at it while waiting for Wave 1.
+     */
+    private boolean tryPreAimRoundStartParkWindow(final CompanionHandle handle, final Player bot,
+                                                  final GameView view) {
+        if (view == null || view.map() == null || view.map().windows().isEmpty()) {
+            return false;
+        }
+        final Location eye = bot.getEyeLocation();
+        final List<WindowDefinition> visibleParkWindows = new java.util.ArrayList<>();
+        for (final WindowDefinition w : view.map().windows()) {
+            final String area = w.area();
+            final boolean inParkArea = (area != null && !area.isBlank())
+                    ? ("park_entrance".equalsIgnoreCase(area) || "Park Entrance".equalsIgnoreCase(area))
+                    : (w.trigger().centerX() >= -14.0 && w.trigger().centerX() <= 14.0
+                    && w.trigger().centerZ() >= -14.0 && w.trigger().centerZ() <= 26.0);
+            if (!inParkArea || CompanionNavigator.isInOuterArea(w.trigger().centerX(), w.trigger().centerZ())) {
+                continue;
+            }
+            final Location winLoc = blockCenter(bot, w.trigger()).add(0.0, 1.0, 0.0);
+            if (eye.distanceSquared(winLoc) <= 24.0 * 24.0 && hasWindowSightline(bot, winLoc)) {
+                visibleParkWindows.add(w);
+            }
+        }
+        if (visibleParkWindows.isEmpty()) {
+            return false;
+        }
+        final String assignedId = roundStartWindowPreAim.get(bot.getUniqueId());
+        WindowDefinition chosen = null;
+        if (assignedId != null) {
+            for (final WindowDefinition w : visibleParkWindows) {
+                if (assignedId.equals(w.id())) {
+                    chosen = w;
+                    break;
+                }
+            }
+        }
+        if (chosen == null) {
+            final Set<String> taken = new HashSet<>(roundStartWindowPreAim.values());
+            final List<WindowDefinition> free = visibleParkWindows.stream()
+                    .filter(w -> !taken.contains(w.id()))
+                    .toList();
+            final List<WindowDefinition> pool = free.isEmpty() ? visibleParkWindows : free;
+            chosen = pool.get(ThreadLocalRandom.current().nextInt(pool.size()));
+            roundStartWindowPreAim.put(bot.getUniqueId(), chosen.id());
+        }
+        navigator.brake(bot);
+        final Location target = blockCenter(bot, chosen.trigger()).add(0.0, 1.15, 0.0);
+        final Vector delta = target.toVector().subtract(eye.toVector());
+        final double horiz = Math.hypot(delta.getX(), delta.getZ());
+        final float yaw = (float) Math.toDegrees(Math.atan2(-delta.getX(), delta.getZ()));
+        final float pitch = (float) Math.toDegrees(-Math.atan2(delta.getY(), Math.max(0.01, horiz)));
+        smoothTurnToAngles(bot, yaw, pitch, 10.0f);
+        return true;
     }
 
     /** True when the bot has an unobstructed block line-of-sight to {@code target}. */
