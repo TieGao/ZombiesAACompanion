@@ -206,6 +206,7 @@ public final class CompanionBrain {
     private UUID spreeDoorOpenerUuid;
     private UUID spreeRollerUuid;
     private UUID spreePickupRunnerUuid;
+    private boolean firstShoppingSpreeTriggered;
     private boolean sneakedThisTick;
     private int trackedWaveRound = -1;
     private long roundStartedAtMillis;
@@ -417,6 +418,7 @@ public final class CompanionBrain {
         spreeDoorOpenerUuid = null;
         spreeRollerUuid = null;
         spreePickupRunnerUuid = null;
+        firstShoppingSpreeTriggered = false;
         trackedWaveRound = -1;
         roundStartedAtMillis = 0L;
         allRemainingSpawnedSinceMillis = 0L;
@@ -507,6 +509,10 @@ public final class CompanionBrain {
         }
 
         // Evaluate squad-wide R25+ Healer demotion & pre-R25 economy sharing/yielding
+        if (!firstShoppingSpreeTriggered && view.session() != null
+                && view.session().isPowerUpActive(PowerUpType.SHOPPING_SPREE, now)) {
+            firstShoppingSpreeTriggered = true;
+        }
         updateSquadRolesAndYielding(view, handles);
         updateShoppingSpreeRoles(view, handles, now);
 
@@ -1059,12 +1065,10 @@ public final class CompanionBrain {
             }
         }
 
-        // 6a-post. R1-R4 Opening Post Defense (A/B/C/D):
-        // Randomly assigned non-repeating Park Entrance posts for the first 4 rounds.
-        // Bots pathfind to their assigned carpet, watch & shoot their sector (assisting
-        // adjacent posts), sneak to repair their own window when damaged, and transition
-        // to free patrol starting at R5!
-        if (round <= 4 && !boothRound && !giantWarningNow
+        // 6a-post. Opening Post Defense (A/B/C/D):
+        // Randomly assigned non-repeating Park Entrance posts held from R1 until the first
+        // Shopping Spree triggers (or a Blob round starts as safety fallback), then switch to free patrol!
+        if (!firstShoppingSpreeTriggered && !isBlobRound(view, round) && !boothRound && !giantWarningNow
                 && (view.mapId() == null || "aa".equalsIgnoreCase(view.mapId()))) {
             final OpeningPost post = assignOpeningPost(bot, view);
             final boolean closeMeleeDanger = survivalThreatened
