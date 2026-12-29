@@ -122,7 +122,7 @@ final class CompanionWeaponInventory {
      * so they stay effective with Frozen Bullets even without Lucky Chest guns.
      */
     static int findNextSecondaryUltimateSlot(final CompanionActions actions, final Player bot,
-                                             final boolean supportHealer) {
+                                             final boolean supportHealer, final int round) {
         final int rainbowSlot = findUnmaxedFamilySlot(actions, bot, WeaponFamily.RAINBOW_RIFLE);
         if (rainbowSlot >= 0) {
             return rainbowSlot;
@@ -138,7 +138,9 @@ final class CompanionWeaponInventory {
                 return dbsSlot;
             }
         }
-        if (supportHealer && bot != null) {
+        // Support healers AND any R25+ DPS bot that never rolled a 2nd chest gun still upgrade
+        // their best remaining firearm (e.g. Shotgun/Rifle) so nobody reaches endgame with base guns!
+        if ((supportHealer || round >= 25) && bot != null) {
             int bestSlot = -1;
             int bestRank = Integer.MIN_VALUE;
             for (int slot = 1; slot <= 3; slot++) {
@@ -191,6 +193,27 @@ final class CompanionWeaponInventory {
                 && (ownsFamily(actions, bot, WeaponFamily.RAINBOW_RIFLE)
                 || ownsFamily(actions, bot, WeaponFamily.GOLD_DIGGER)
                 || ownsFamily(actions, bot, WeaponFamily.DOUBLE_BARREL_SHOTGUN));
+    }
+
+    /** Weapon-only power score (independent of kills) for fair Healer selection. */
+    static double weaponOnlyPowerScore(final CompanionActions actions, final Player bot, final GamePlayer gp) {
+        double score = 0.0;
+        if (bot != null) {
+            for (int slot = 1; slot <= 3; slot++) {
+                final WeaponType type = actions.weaponOf(bot.getInventory().getItem(slot));
+                if (type != null && type.isFirearm()) {
+                    score += weaponPriorityRank(type);
+                }
+            }
+        }
+        if (gp != null) {
+            if (gp.getSkill() == SkillType.LIGHTNING_ROD) {
+                score += 60.0;
+            } else if (gp.getSkill() == SkillType.HEAL) {
+                score += 25.0;
+            }
+        }
+        return score;
     }
 
     /** Combined combat + economy power score used for pre-R25 yielding and R25 healer demotion. */

@@ -555,9 +555,9 @@ public final class CompanionBrain {
         updateSquadRolesAndYielding(view, handles);
         updateShoppingSpreeRoles(view, handles, now);
 
-        // Round >= 4 Door-Fund Yielding:
-        // If Roller Coaster is still closed and NO live companion has reached 1,500G yet,
-        // funnel zombie kills/hits to the richest live companion so we never miss R5-R7 Spree!
+        // Round >= 4 Door-Fund Yielding (Grandmaster WR tactic):
+        // If Roller Coaster is still closed and NO live EXTREME companion has reached 1,500G yet,
+        // funnel zombie kills/hits to the richest live EXTREME companion so we never miss R5-R7 Spree!
         if (view.round() < 4 || isDoorOpen(view, DOOR_ROLLER_COASTER)) {
             doorFundCarrierUuid = null;
             doorFundCarrierName = null;
@@ -571,6 +571,9 @@ public final class CompanionBrain {
         long currentCarrierGold = -1L;
 
         for (final CompanionHandle handle : handles) {
+            if (handle.tier() != CompanionTier.EXTREME) {
+                continue;
+            }
             final Player bot = Bukkit.getPlayer(handle.uuid());
             final GamePlayer gp = view.player(handle.uuid());
             if (bot == null || !bot.isOnline() || gp == null || gp.isDowned() || gp.isDead()) {
@@ -663,7 +666,8 @@ public final class CompanionBrain {
         final boolean instaKill = view.session() != null
                 && view.session().isPowerUpActive(PowerUpType.INSTA_KILL, now);
         final boolean coasterOpenNow = isDoorOpen(view, DOOR_ROLLER_COASTER);
-        final boolean worldEnderRound = isWorldEnderRound(view, round)
+        final boolean worldEnderRound = handle.tier() == CompanionTier.EXTREME
+                && isWorldEnderRound(view, round)
                 && (view.mapId() == null || "aa".equalsIgnoreCase(view.mapId()));
         final boolean postWorldEnderRound = isPostWorldEnderRound(view, round);
         final boolean boothRound = handle.tier() == CompanionTier.EXTREME
@@ -675,25 +679,27 @@ public final class CompanionBrain {
             releasePowerUpReservation(handle.powerUpTargetId(), bot.getUniqueId());
             handle.clearPowerUpChase();
         }
-        final boolean isDoorFundCarrier = doorFundCarrierUuid != null
+        final boolean isDoorFundCarrier = handle.tier() == CompanionTier.EXTREME
+                && doorFundCarrierUuid != null
                 && doorFundCarrierUuid.equals(bot.getUniqueId());
-        final boolean yieldingForDoorFund = doorFundCarrierUuid != null && !isDoorFundCarrier;
+        final boolean yieldingForDoorFund = handle.tier() == CompanionTier.EXTREME
+                && doorFundCarrierUuid != null && !isDoorFundCarrier;
         final boolean saveOneActive = (handle.saveOneRound() == round)
                 || (shoppingSpree && !hasGraduatedLoadout(bot, gp)
                 && (coasterOpenNow || gp.getGold() >= DOOR_ROLLER_COASTER_COST));
         final boolean holdFireForSaveOne = saveOneActive && view.remainingZombies() <= 1;
         final double selfHealthRatio = bot.getHealth() / Math.max(1.0, bot.getMaxHealth());
 
-        // Passive close-range revive (<= 2.9m, or <= 3.6m hands-free hitbox hit for Grandmaster/HIGH):
-        // Grandmaster/HIGH bots accurately click the corpse Mannequin hitbox to trigger a hands-free
+        // Passive close-range revive (<= 2.9m, or <= 3.6m hands-free hitbox hit for Grandmaster):
+        // Grandmaster bots accurately click the corpse Mannequin hitbox to trigger a hands-free
         // revive so they keep full mobility/kiting/shooting without crouching in place; lower tiers
         // (or fallback if no corpse entity is found) keep holding Shift.
+        final boolean allowHandsFreeRevive = handle.tier() == CompanionTier.EXTREME;
         final Player adjacentDowned = handle.has(CompanionAbility.REVIVE)
                 ? nearestDownedWithin(bot, view,
-                (handle.tier() == CompanionTier.EXTREME || handle.tier() == CompanionTier.HIGH)
-                        ? HANDS_FREE_REVIVE_REACH : PASSIVE_REVIVE_RADIUS) : null;
+                allowHandsFreeRevive ? HANDS_FREE_REVIVE_REACH : PASSIVE_REVIVE_RADIUS) : null;
         final boolean triggeredHandsFree = adjacentDowned != null
-                && (handle.tier() == CompanionTier.EXTREME || handle.tier() == CompanionTier.HIGH)
+                && allowHandsFreeRevive
                 && tryHandsFreeHitboxRevive(handle, bot, adjacentDowned, now);
         final boolean passiveReviving = adjacentDowned != null && !triggeredHandsFree
                 && bot.getLocation().distanceSquared(downedLocation(bot, adjacentDowned))
@@ -921,7 +927,7 @@ public final class CompanionBrain {
                 && !handsFreeRevivesByTarget.containsKey(downed.getUniqueId())) {
             final Location corpseLoc = downedLocation(bot, downed);
             final double distance = bot.getLocation().distance(corpseLoc);
-            if ((handle.tier() == CompanionTier.EXTREME || handle.tier() == CompanionTier.HIGH)
+            if (allowHandsFreeRevive
                     && distance <= HANDS_FREE_REVIVE_REACH
                     && tryHandsFreeHitboxRevive(handle, bot, downed, now)) {
                 // Hands-free hitbox revive triggered — do not freeze or crouch on the corpse;
@@ -1141,10 +1147,11 @@ public final class CompanionBrain {
             }
         }
 
-        // 6a-post. Opening Post Defense (A/B/C/D):
+        // 6a-post. Opening Post Defense (A/B/C/D) — EXTREME / HIGH only:
         // Randomly assigned non-repeating Park Entrance posts held from R1 until the first
         // Shopping Spree triggers (or a Blob round starts as safety fallback), then switch to free patrol!
-        if (!firstShoppingSpreeTriggered && !isBlobRound(view, round) && !boothRound && !giantWarningNow
+        if ((handle.tier() == CompanionTier.EXTREME || handle.tier() == CompanionTier.HIGH)
+                && !firstShoppingSpreeTriggered && !isBlobRound(view, round) && !boothRound && !giantWarningNow
                 && (view.mapId() == null || "aa".equalsIgnoreCase(view.mapId()))) {
             final OpeningPost post = assignOpeningPost(bot, view);
             final boolean closeMeleeDanger = survivalThreatened
@@ -1690,7 +1697,7 @@ public final class CompanionBrain {
         }
         final Location corpseLoc = downedLocation(bot, downed);
         final double distance = bot.getLocation().distance(corpseLoc);
-        final double triggerRadius = (handle.tier() == CompanionTier.EXTREME || handle.tier() == CompanionTier.HIGH)
+        final double triggerRadius = handle.tier() == CompanionTier.EXTREME
                 ? HANDS_FREE_REVIVE_REACH : PASSIVE_REVIVE_RADIUS;
         if (distance <= triggerRadius) {
             return false;
@@ -1736,6 +1743,75 @@ public final class CompanionBrain {
             station = nearestComponent(bot, view, ComponentType.AMMO_REFILL, null);
         }
         return station != null && !isDestinationBlockedByBlob(refillStand, view);
+    }
+
+    /**
+     * Allows Grandmaster bots in R40-R100 booth rounds to spend their 10s inter-round rest
+     * upgrading unmaxed weapons (Ultimate Machine), Diamond Armor, or Perks/Extra Health/Ultimate
+     * before Wave 1 spawns (with a strict 3.5s safety cutoff before Wave 1 so nobody gets caught
+     * outside the booth).
+     */
+    private boolean canRunPreRestBoothEconomy(final CompanionHandle handle, final Player bot,
+                                              final GamePlayer gp, final GameView view,
+                                              final long now) {
+        if (!handle.has(CompanionAbility.ECONOMY) || gp == null || view == null || view.session() == null) {
+            return false;
+        }
+        // Strict pre-wave safety cutoff: if not in round-clear break and Wave 1 is < 3.5s away,
+        // stop upgrading and return straight to the booth!
+        if (!view.session().isRoundClear() && view.map() != null && roundStartedAtMillis > 0L) {
+            final RoundDefinition roundDef = view.map()
+                    .round(view.round(), view.session().getDifficulty()).orElse(null);
+            if (roundDef != null && !roundDef.waves().isEmpty()) {
+                final long wave1AtMs = roundDef.waves().get(0).atSeconds() * 1_000L;
+                if (wave1AtMs > 0L && (now - roundStartedAtMillis) >= wave1AtMs - 3_500L) {
+                    return false;
+                }
+            }
+        }
+        final long gold = gp.getGold();
+        final int round = view.round();
+        final boolean ferrisOpen = isDoorOpen(view, DOOR_FERRIS_WHEEL);
+        final boolean bumperOpen = isDoorOpen(view, DOOR_BUMPER_CARS);
+        if (!ferrisOpen && gold >= 1_500L && handle.has(CompanionAbility.OPEN_DOORS)) {
+            return true;
+        }
+        if (ferrisOpen && gold >= 1_500L
+                && (findUnmaxedFamilySlot(bot, WeaponFamily.ZAPPER) >= 0
+                || findNextSecondaryUltimateSlot(bot, handle.isSupportHealer(), round) >= 0)) {
+            return true;
+        }
+        if (!bumperOpen && gold >= 1_500L && handle.has(CompanionAbility.OPEN_DOORS)) {
+            return true;
+        }
+        final ArmorTier nextArmor = ArmorTier.next(gp.getArmorTier());
+        if (nextArmor != null && gold >= nextArmor.getCost()) {
+            return true;
+        }
+        if (bumperOpen) {
+            final int extraHealthTier = gp.getPerkTier(PerkType.EXTRA_HEALTH);
+            if (extraHealthTier < 5 && gold >= extraHealthNextCost(extraHealthTier)) {
+                return true;
+            }
+            if (!handle.isSupportHealer() && !gp.hasPerk(PerkType.QUICK_FIRE)
+                    && gold >= PerkType.QUICK_FIRE.getBaseCost()) {
+                return true;
+            }
+            if (gp.hasFullDiamondArmor()) {
+                final int playerCount = view.session().getEffectivePlayerCount();
+                final boolean ultEnabled = !handle.isSupportHealer()
+                        && view.session().getGameplayOptions().ultimatePerk();
+                final int ultTier = gp.getPerkTier(PerkType.ULTIMATE);
+                final long ehCost = extraHealthTier < PerkType.EXTRA_HEALTH.maxTier()
+                        ? PerkType.EXTRA_HEALTH.costForNextTier(extraHealthTier, playerCount) : Long.MAX_VALUE;
+                final long ultCost = (ultEnabled && ultTier < PerkType.ULTIMATE.maxTier())
+                        ? PerkType.ULTIMATE.costForNextTier(ultTier, playerCount) : Long.MAX_VALUE;
+                if (gold >= Math.min(ehCost, ultCost)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private boolean tryUrgentRefillAtParkEntrance(final CompanionHandle handle, final Player bot,
@@ -1949,20 +2025,16 @@ public final class CompanionBrain {
         final int round = view.round();
         final boolean coasterOpen = isDoorOpen(view, DOOR_ROLLER_COASTER);
 
-        CompanionHandle highestHandle = null;
-        double highestScore = Double.NEGATIVE_INFINITY;
-        CompanionHandle lowestHandle = null;
-        double lowestScore = Double.POSITIVE_INFINITY;
         CompanionHandle existingHealer = null;
         CompanionHandle firstZeroDesireCandidate = null;
         CompanionHandle lowestUngraduatedR25 = null;
-        double lowestUngraduatedScore = Double.POSITIVE_INFINITY;
-        boolean anyMissingZapper = false;
+        double lowestUngraduatedWeaponScore = Double.POSITIVE_INFINITY;
+        boolean anyNeedsZapperFund = false;
+        long lowestMissingZapperGold = Long.MAX_VALUE;
         int liveCount = 0;
 
         // Solo AI companion is ALWAYS DPS — never demote a lone companion into Support Healer!
         final boolean allowHealerRole = handles.size() >= 2;
-        boolean anyMissingGraduatedWeapons = false;
 
         for (final CompanionHandle h : handles) {
             h.setEconomyYielding(false);
@@ -1981,78 +2053,67 @@ public final class CompanionBrain {
             final boolean hasZapper = ownsFamily(bot, WeaponFamily.ZAPPER);
             final boolean weaponGrad = CompanionWeaponInventory.hasGraduatedWeapons(actions, bot);
             final boolean coreGrad = hasGraduatedLoadout(bot, gp);
-            if (!hasZapper) {
-                anyMissingZapper = true;
+            // Only treat a bot as needing Zapper funnel if they genuinely lack Zapper AND have < 1,500G
+            if (!hasZapper && gp.getGold() < 1_500L) {
+                anyNeedsZapperFund = true;
+                if (gp.getGold() < lowestMissingZapperGold) {
+                    lowestMissingZapperGold = gp.getGold();
+                }
             }
-            if ((!h.isSupportHealer() && !weaponGrad) || !hasZapper) {
-                anyMissingGraduatedWeapons = true;
-            }
-            // Comeback clause: if a Support Healer hasn't locked into healer perks yet
-            // (no Quick Revive / Frozen Bullets) and lands Zapper + Lightning Rod while
-            // rolling for Heal, immediately promote back to DPS and free the Healer slot!
-            if (h.isSupportHealer() && coreGrad
+            // Comeback / sanity clause: if a Support Healer hasn't locked into healer perks yet
+            // (no Quick Revive / Frozen Bullets) and already landed graduated weapons or Zapper+Rod,
+            // promote them back to DPS so the genuinely weakest-weapon bot takes the Healer slot!
+            if (h.isSupportHealer() && (coreGrad || weaponGrad)
                     && !gp.hasPerk(PerkType.QUICK_REVIVE) && !gp.hasPerk(PerkType.FROZEN_BULLETS)) {
                 h.setSupportHealer(false);
             }
             if (h.isSupportHealer()) {
                 existingHealer = h;
             }
-            final double score = CompanionWeaponInventory.loadoutPowerScore(actions, bot, gp);
-            if (score > highestScore) {
-                highestScore = score;
-                highestHandle = h;
-            }
-            if (score < lowestScore) {
-                lowestScore = score;
-                lowestHandle = h;
-            }
-            if (allowHealerRole && !h.isSupportHealer() && h.chestDesire() <= 0 && !hasZapper
+            // Use WEAPON-ONLY score (independent of kill count) so the top-kills DPS carry is never misclassified
+            final double weaponScore = CompanionWeaponInventory.weaponOnlyPowerScore(actions, bot, gp);
+            if (allowHealerRole && !h.isSupportHealer() && h.chestDesire() <= 0 && !hasZapper && !weaponGrad
                     && firstZeroDesireCandidate == null) {
                 firstZeroDesireCandidate = h;
             }
-            if (allowHealerRole && !h.isSupportHealer() && round >= 25 && !coreGrad
-                    && score < lowestUngraduatedScore) {
-                lowestUngraduatedScore = score;
+            if (allowHealerRole && !h.isSupportHealer() && round >= 25 && !coreGrad && !weaponGrad
+                    && weaponScore < lowestUngraduatedWeaponScore) {
+                lowestUngraduatedWeaponScore = weaponScore;
                 lowestUngraduatedR25 = h;
             }
         }
 
         // Enforce AT MOST ONE Support Healer per game (and NEVER when only 1 AI companion exists):
         // 1) First bot whose chestDesire hits 0 without Zapper takes the unique Healer slot.
-        // 2) Otherwise at R25+, the lowest-scoring ungraduated bot takes the unique Healer slot.
-        // All other bots remain DPS (and must roll until they at least secure Zapper).
+        // 2) Otherwise at R25+, the weakest-weapon ungraduated bot takes the unique Healer slot.
         if (allowHealerRole && existingHealer == null) {
             final CompanionHandle chosenHealer = firstZeroDesireCandidate != null
                     ? firstZeroDesireCandidate : lowestUngraduatedR25;
             if (chosenHealer != null) {
                 chosenHealer.setSupportHealer(true);
                 final GamePlayer gp = view.player(chosenHealer.uuid());
-                // Grant a small 35-desire budget if the new healer still needs to roll Heal skill
                 if (gp != null && gp.getSkill() != SkillType.HEAL && chosenHealer.chestDesire() < 35) {
                     chosenHealer.adjustChestDesire(35 - chosenHealer.chestDesire());
                 }
             }
         }
 
-        // Economy yielding (R1-R39):
-        // 1) Any bot whose weapons are already graduated (excluding Skills) yields non-emergency kills
-        //    so teammates whose weapons are NOT yet graduated can farm gold!
-        if (!isBoothDefenseRound(round) && coasterOpen && liveCount >= 2 && anyMissingGraduatedWeapons) {
+        // Economy yielding (STRICTLY pre-R25 only, EXTREME tier only!):
+        // Never starve teammates during R25-R39 when everyone must fund Ultimate Machine, Perks, & Diamond Armor!
+        // Only bots that ALREADY own Zapper yield non-emergency kills when a teammate still lacks Zapper and < 1,500G.
+        if (round < 25 && coasterOpen && liveCount >= 2 && anyNeedsZapperFund) {
             for (final CompanionHandle h : handles) {
+                if (h.tier() != CompanionTier.EXTREME) {
+                    continue;
+                }
                 final Player bot = Bukkit.getPlayer(h.uuid());
                 final GamePlayer gp = view.player(h.uuid());
                 if (bot != null && bot.isOnline() && gp != null && !gp.isDowned() && !gp.isDead()
-                        && CompanionWeaponInventory.hasGraduatedWeapons(actions, bot)) {
+                        && ownsFamily(bot, WeaponFamily.ZAPPER)
+                        && (gp.getGold() >= lowestMissingZapperGold + 400L
+                        || CompanionWeaponInventory.hasGraduatedWeapons(actions, bot))) {
                     h.setEconomyYielding(true);
                 }
-            }
-        }
-        // 2) Pre-R25: highest-scoring bot also yields kills when a teammate still lacks Zapper
-        if (round < 25 && coasterOpen && liveCount >= 2 && anyMissingZapper && highestHandle != null) {
-            final Player topBot = Bukkit.getPlayer(highestHandle.uuid());
-            if (topBot != null && (ownsFamily(topBot, WeaponFamily.ZAPPER)
-                    || highestScore >= lowestScore + 90.0)) {
-                highestHandle.setEconomyYielding(true);
             }
         }
     }
@@ -2251,10 +2312,11 @@ public final class CompanionBrain {
         final boolean preRest = isPreRoundRest(view);
         final boolean safeCleanup = !preRest && isLastWaveSafeCleanup(view, now) && !holdFire;
         final boolean wantRestRefill = preRest && shouldUrgentRefillNow(handle, bot, gp, view, now, round);
-        final boolean wantExitBooth = wantRestRefill || safeCleanup;
+        final boolean wantRestUpgrade = preRest && !wantRestRefill
+                && canRunPreRestBoothEconomy(handle, bot, gp, view, now);
+        final boolean wantExitBooth = wantRestRefill || wantRestUpgrade || safeCleanup;
 
-        // 0. Guaranteed booth exit ONLY when we actually need rest-refill OR safe last-wave cleanup:
-        //    Once rest-refill is done (lastLateRefillRound == round), NEVER exit the booth again!
+        // 0. Guaranteed booth exit ONLY when we actually need rest-refill, rest-upgrade, OR safe last-wave cleanup:
         if (wantExitBooth) {
             handle.setGiantPeekUntilMillis(0L);
             if (selfHealthRatio > 0.45 && (now < handle.blockUntilMillis() || bot.isHandRaised() || bot.isBlocking())) {
@@ -2269,7 +2331,8 @@ public final class CompanionBrain {
                         : new Location(bot.getWorld(), 13.0, 71.0, BOOTH_TRAPDOOR_Z);
                 navigator.holdExactSpot(bot, exitTarget, movementSpeed(handle.tier()) * 0.95,
                         false, false, 0, BOOTH_YAW, 0.0f, 300L);
-                handle.setLastAction(wantRestRefill ? "exit booth -> refill" : "exit booth -> cleanup");
+                handle.setLastAction(wantRestRefill ? "exit booth -> refill"
+                        : (wantRestUpgrade ? "exit booth -> upgrade" : "exit booth -> cleanup"));
                 return;
             }
         }
@@ -2278,6 +2341,12 @@ public final class CompanionBrain {
         if (wantRestRefill
                 && tryUrgentRefillAtParkEntrance(handle, bot, gp, view, now, round,
                 "后期休整：补充弹药", "late rest refill", "late refilled -> booth")) {
+            return;
+        }
+
+        // 1b. Pre-round 10s rest upgrades (Ultimate Machine / Perks / Diamond Armor) so bots keep
+        //     gradually upgrading their loadout during R40-R100 instead of freezing at R40!
+        if (wantRestUpgrade && tryAiPlanEconomy(handle, bot, gp, view, now, null, false, false, false)) {
             return;
         }
 
@@ -2866,9 +2935,13 @@ public final class CompanionBrain {
             return false;
         }
         if (distToStand > 2.8) {
-            // Shopping Spree rush: run straight with forward sprint-jumping & no head-whipping!
-            navigator.clearAimLock(bot);
-            navigator.moveTowardSprintJump(bot, stand, 0.8, movementSpeed(handle.tier()), 0);
+            // Shopping Spree rush: EXTREME uses straight sprint-jumping; lower tiers walk normally.
+            if (handle.tier() == CompanionTier.EXTREME) {
+                navigator.clearAimLock(bot);
+                navigator.moveTowardSprintJump(bot, stand, 0.8, movementSpeed(handle.tier()), 0);
+            } else {
+                navigator.moveToward(bot, stand, 0.8, movementSpeed(handle.tier()), 0);
+            }
             handle.setLastAction("spree -> chest");
             return true;
         }
@@ -2999,15 +3072,16 @@ public final class CompanionBrain {
         }
 
         // Stage 3: Farm Lucky Chest!
-        // - Unique Healer: only rolls up to R29 while lacking Heal skill and desire > 0.
-        // - DPS: MUST keep rolling until at least holding Zapper (even if desire hit 0 after
-        //        another bot already took the unique Healer slot); once Zapper is secured,
-        //        rolls for Lightning Rod only while desire > 0, then moves on to Ultimate/Perks/Armor.
+        // - Without Zapper: MUST roll until securing Zapper.
+        // - Once Zapper IS owned: only do normal-price chest rolls BEFORE Ferris Wheel is open
+        //   (and before R18); NEVER let endless chest rolling hard-block Ultimate Zapper (Stage 5),
+        //   Quick Fire / Extra Health (Stage 7), Secondary Weapon Ultimate (Stage 8), or Diamond Armor!
         final boolean hasZapperNow = ownsFamily(bot, WeaponFamily.ZAPPER);
+        final boolean earlyChestWindow = !ferrisOpen && round < 18;
         final boolean needChestRoll = !hasZapperNow
                 || (handle.isSupportHealer()
-                ? (round < 30 && gp.getSkill() != SkillType.HEAL && handle.chestDesire() > 0)
-                : (!hasGraduatedLoadout(bot, gp) && handle.chestDesire() > 0));
+                ? (round < 25 && gp.getSkill() != SkillType.HEAL && handle.chestDesire() > 0)
+                : (earlyChestWindow && !hasGraduatedLoadout(bot, gp) && handle.chestDesire() > 0));
         if (handle.has(CompanionAbility.LUCKY_CHEST) && needChestRoll) {
             // Do not fight with urgent main-gun ammo refill! Finish refilling before rolling again.
             if (handle.has(CompanionAbility.AUTO_REFILL)
@@ -3040,8 +3114,8 @@ public final class CompanionBrain {
                     return true;
                 }
             }
-            // Strict stage gate for DPS bots before R25; healers fall through if gold < 1000
-            if (!handle.isSupportHealer()) {
+            // Only hard-gate progression if the DPS bot STILL lacks Zapper (or is in early pre-Ferris window)
+            if (!handle.isSupportHealer() && !hasZapperNow) {
                 return false;
             }
         }
@@ -3151,8 +3225,9 @@ public final class CompanionBrain {
             return false;
         }
 
-        // Stage 8: Upgrade Rainbow Rifle -> III, Gold Digger -> V (or DBSG / healer's best gun) at Ferris Ultimate Machine
-        final int secondaryUltSlot = findNextSecondaryUltimateSlot(bot, handle.isSupportHealer());
+        // Stage 8: Upgrade Rainbow Rifle -> III, Gold Digger -> V, DBSG -> III
+        //          (and for healers OR any R25+ DPS bot lacking a 2nd chest gun, upgrade their best firearm too!)
+        final int secondaryUltSlot = findNextSecondaryUltimateSlot(bot, handle.isSupportHealer(), round);
         if (secondaryUltSlot >= 0) {
             if (gold >= 1_500L) {
                 final ComponentDefinition ult = findComponent(view,
@@ -3575,9 +3650,9 @@ public final class CompanionBrain {
 
     private double fovDegrees(final CompanionTier tier) {
         return switch (tier) {
-            case LOW -> 95.0;
-            case MID -> 115.0;
-            case HIGH -> 135.0;
+            case LOW -> 85.0;
+            case MID -> 105.0;
+            case HIGH -> 125.0;
             case EXTREME -> 150.0;
         };
     }
@@ -3883,8 +3958,8 @@ public final class CompanionBrain {
         return true;
     }
 
-    private int findNextSecondaryUltimateSlot(final Player bot, final boolean supportHealer) {
-        return CompanionWeaponInventory.findNextSecondaryUltimateSlot(actions, bot, supportHealer);
+    private int findNextSecondaryUltimateSlot(final Player bot, final boolean supportHealer, final int round) {
+        return CompanionWeaponInventory.findNextSecondaryUltimateSlot(actions, bot, supportHealer, round);
     }
 
     private int findUnmaxedFamilySlot(final Player bot, final WeaponFamily family) {
@@ -4154,9 +4229,9 @@ public final class CompanionBrain {
 
     private double movementSpeed(final CompanionTier tier) {
         return switch (tier) {
-            case LOW -> 0.18;
-            case MID -> 0.21;
-            case HIGH -> 0.24;
+            case LOW -> 0.165;
+            case MID -> 0.195;
+            case HIGH -> 0.23;
             case EXTREME -> 0.28;
         };
     }
@@ -4950,18 +5025,18 @@ public final class CompanionBrain {
 
     private static float aimTurnSpeedYaw(final CompanionTier tier) {
         return switch (tier) {
-            case LOW -> 18.0f;
-            case MID -> 24.0f;
-            case HIGH -> 30.0f;
+            case LOW -> 12.0f;
+            case MID -> 18.0f;
+            case HIGH -> 24.0f;
             case EXTREME -> 36.0f;
         };
     }
 
     private static float aimTurnSpeedPitch(final CompanionTier tier) {
         return switch (tier) {
-            case LOW -> 14.0f;
-            case MID -> 18.0f;
-            case HIGH -> 22.0f;
+            case LOW -> 10.0f;
+            case MID -> 14.0f;
+            case HIGH -> 18.0f;
             case EXTREME -> 28.0f;
         };
     }
