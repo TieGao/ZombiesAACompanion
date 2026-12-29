@@ -787,6 +787,18 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
                     }
                 }
             }
+            final StringBuilder perks = new StringBuilder();
+            if (gp != null) {
+                for (final io.github.zombiesaa.core.content.PerkType p : gp.getPerks()) {
+                    if (perks.length() > 0) {
+                        perks.append(", ");
+                    }
+                    perks.append(io.github.zombiesaa.core.session.TextNames.perk(p, TextLang.ZH));
+                    if (p.isTiered()) {
+                        perks.append(" ").append(gp.getPerkTier(p)).append("/").append(p.maxTier());
+                    }
+                }
+            }
             final String roleTag = handle.isSupportHealer() ? " [奶妈位]"
                     : (handle.isEconomyYielding() ? " [让利中]" : " [输出位]");
             sender.sendMessage(Component.text("=== Companion #" + handle.slot() + " " + handle.name()
@@ -797,7 +809,8 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
             sender.sendMessage(Component.text(" 坐标: " + pos + " | HP: " + hp
                     + " | 金币: " + gold + " | 护甲: " + armor, NamedTextColor.GRAY));
             sender.sendMessage(Component.text(" 武器: " + (guns.length() == 0 ? "none" : guns)
-                    + " | 技能: " + skill
+                    + " | 技能: " + skill, NamedTextColor.GRAY));
+            sender.sendMessage(Component.text(" 增益(Perks): " + (perks.length() == 0 ? "无" : perks)
                     + " | 开箱意愿: " + handle.chestDesire() + "/100"
                     + " | 记忆道具: " + handle.rememberedPowerUps().size()
                     + " | 见过狂潮: " + handle.sawShoppingSpree(), NamedTextColor.GRAY));

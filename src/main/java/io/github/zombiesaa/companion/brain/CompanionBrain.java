@@ -208,6 +208,12 @@ public final class CompanionBrain {
         final boolean giantWarningActive = avoidGiantSpawns && isGiantWarningActive(view, round, now);
         final List<CompanionPathfinder.DangerZone> zones = new java.util.ArrayList<>();
 
+        // Permanent dead-end trap avoidance: Park Entrance front gate alcove (0, 71, -6)
+        // so bots never back into the narrow gate dead-end and get boxed in by Blobs/zombies!
+        if (view.mapId() == null || "aa".equalsIgnoreCase(view.mapId())) {
+            zones.add(new CompanionPathfinder.DangerZone(0.0, 71.0, -6.0, 5.5, 110.0));
+        }
+
         if (avoidGiantSpawns) {
             final double avoidRadius = giantWarningActive ? 12.5 : 11.5;
             final double penalty = giantWarningActive ? 180.0 : 120.0;
@@ -775,7 +781,8 @@ public final class CompanionBrain {
                     if (selfHealthRatio <= 0.40 || lethalNearCorpse || lethalNearMe) {
                         handle.setReviveBackoffUntilMillis(now + 3_000L);
                     } else {
-                        navigator.moveToward(bot, corpseLoc, 1.8, movementSpeed(handle.tier()), 1);
+                        navigator.moveToward(bot, corpseLoc, 1.8, movementSpeed(handle.tier()), 1,
+                                CompanionNavigator.NavPriority.CRITICAL);
                         if (!passiveReviving) {
                             actions.setSneaking(bot, false);
                         }
@@ -799,7 +806,8 @@ public final class CompanionBrain {
                     handle.clearOrder();
                     navigator.brake(bot);
                 } else {
-                    navigator.moveToward(bot, anchor, 1.8, movementSpeed(handle.tier()), 2);
+                    navigator.moveToward(bot, anchor, 1.8, movementSpeed(handle.tier()), 2,
+                        CompanionNavigator.NavPriority.CRITICAL);
                     if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
                         aimAndShoot(handle, bot, gp, view, visibleTarget, now);
                     }
@@ -808,7 +816,8 @@ public final class CompanionBrain {
                 }
             } else if ("camp".equals(handle.orderType())) {
                 if (dist > 4.5) {
-                    navigator.moveToward(bot, anchor, 2.2, movementSpeed(handle.tier()), 2);
+                    navigator.moveToward(bot, anchor, 2.2, movementSpeed(handle.tier()), 2,
+                        CompanionNavigator.NavPriority.CRITICAL);
                 } else {
                     navigator.brake(bot);
                 }
@@ -888,7 +897,8 @@ public final class CompanionBrain {
                     handle.setNextPowerUpAtMillis(now + 8_000L);
                 }
             } else {
-                navigator.moveToward(bot, powerUp.getLocation(), 0.25, movementSpeed(handle.tier()), 0);
+                navigator.moveToward(bot, powerUp.getLocation(), 0.25, movementSpeed(handle.tier()), 0,
+                        CompanionNavigator.NavPriority.OBJECTIVE);
                 if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
                     aimAndShoot(handle, bot, gp, view, visibleTarget, now);
                 }
@@ -905,7 +915,8 @@ public final class CompanionBrain {
                 && isNearAnyGiantSpawn(bot.getLocation(), view, 12.5)) {
             final Location safeAnchor = new Location(bot.getWorld(),
                     GIANT_SAFE_ANCHOR_X, GIANT_SAFE_ANCHOR_Y, GIANT_SAFE_ANCHOR_Z);
-            navigator.moveToward(bot, safeAnchor, 2.5, movementSpeed(handle.tier()), 2);
+            navigator.moveToward(bot, safeAnchor, 2.5, movementSpeed(handle.tier()), 2,
+                    CompanionNavigator.NavPriority.CRITICAL);
             if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
                 aimAndShoot(handle, bot, gp, view, visibleTarget, now);
             }
@@ -926,7 +937,8 @@ public final class CompanionBrain {
             final Location safeAnchor = (coasterOpenNow && (centerFlooded || hasAnyLiveGiant(view)))
                     ? new Location(bot.getWorld(), RC_GIANT_AWNING_X, RC_GIANT_AWNING_Y, RC_GIANT_AWNING_Z)
                     : new Location(bot.getWorld(), GIANT_SAFE_ANCHOR_X, GIANT_SAFE_ANCHOR_Y, GIANT_SAFE_ANCHOR_Z);
-            navigator.moveToward(bot, safeAnchor, 2.5, movementSpeed(handle.tier()), 2);
+            navigator.moveToward(bot, safeAnchor, 2.5, movementSpeed(handle.tier()), 2,
+                    CompanionNavigator.NavPriority.CRITICAL);
             if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
                 aimAndShoot(handle, bot, gp, view, visibleTarget, now);
             }
@@ -996,8 +1008,9 @@ public final class CompanionBrain {
             } else if (!holdFire && distance > preferred + 2.5) {
                 final Location flank = flankPosition(handle.slot(), bot.getLocation(),
                         visibleTarget.getLocation(), preferred);
-                navigator.moveToward(bot, flank, 2.2, movementSpeed(handle.tier()), 2);
-            } else {
+                navigator.moveToward(bot, flank, 2.2, movementSpeed(handle.tier()), 2,
+                        CompanionNavigator.NavPriority.COMBAT);
+            } else if (!navigator.hasActiveDodge(bot)) {
                 navigator.brake(bot);
             }
             // Emergency self-defense & surrounded breakout:
@@ -1052,7 +1065,8 @@ public final class CompanionBrain {
                 if (!centerFlooded && CompanionNavigator.isInOuterArea(curLoc.getX(), curLoc.getZ())) {
                     navigator.moveToward(bot, new Location(bot.getWorld(),
                                     ARENA_CENTER_X, 71.0, ARENA_CENTER_Z),
-                            5.5, movementSpeed(handle.tier()) * 0.92, 2);
+                            5.5, movementSpeed(handle.tier()) * 0.92, 2,
+                            CompanionNavigator.NavPriority.IDLE);
                     handle.setLastAction("return arena center");
                     return;
                 }
@@ -1060,7 +1074,8 @@ public final class CompanionBrain {
                 if (!isSightlineOpen(bot, curLoc.getYaw(), 3.0)) {
                     navigator.moveToward(bot, new Location(bot.getWorld(),
                                     ARENA_CENTER_X, 71.0, ARENA_CENTER_Z),
-                            3.5, movementSpeed(handle.tier()) * 0.85, 2);
+                            3.5, movementSpeed(handle.tier()) * 0.85, 2,
+                            CompanionNavigator.NavPriority.IDLE);
                 } else {
                     // Purposeful human look ONLY when stationary (never look around randomly while sprinting/moving!)
                     humanGlanceScan(handle, bot, view, now);
@@ -1078,7 +1093,8 @@ public final class CompanionBrain {
             final Location target = blockCenter(bot, window.trigger());
             final double distance = bot.getLocation().distance(target);
             if (distance > 2.2) {
-                navigator.moveToward(bot, target, 1.8, movementSpeed(handle.tier()), 2);
+                navigator.moveToward(bot, target, 1.8, movementSpeed(handle.tier()), 2,
+                        CompanionNavigator.NavPriority.IDLE);
                 if (!passiveReviving) {
                     actions.setSneaking(bot, false);
                 }
@@ -1113,11 +1129,14 @@ public final class CompanionBrain {
         // (unless Park Entrance center is flooded with Blobs and we are sheltering in Roller Coaster!).
         if (!centerFlooded && CompanionNavigator.isInOuterArea(bot.getLocation().getX(), bot.getLocation().getZ())) {
             navigator.moveToward(bot, new Location(bot.getWorld(), ARENA_CENTER_X, 71.0, ARENA_CENTER_Z),
-                    5.5, movementSpeed(handle.tier()) * 0.92, 2);
+                    5.5, movementSpeed(handle.tier()) * 0.92, 2,
+                    CompanionNavigator.NavPriority.IDLE);
             handle.setLastAction("return arena center");
             return;
         }
-        navigator.brake(bot);
+        if (!navigator.hasActiveDodge(bot)) {
+            navigator.brake(bot);
+        }
         handle.setLastAction("patrol");
     }
 
@@ -3285,7 +3304,8 @@ public final class CompanionBrain {
             handle.setLastAction("open " + door.id());
             return true;
         }
-        navigator.moveToward(bot, target, 0.85, movementSpeed(handle.tier()), standOverride != null ? 0 : 1);
+        navigator.moveToward(bot, target, 0.85, movementSpeed(handle.tier()), standOverride != null ? 0 : 1,
+                CompanionNavigator.NavPriority.OBJECTIVE);
         handle.setLastAction("go " + door.id());
         return true;
     }
@@ -3306,7 +3326,8 @@ public final class CompanionBrain {
             return false;
         }
         if (bot.getLocation().distance(standPos) > 2.8) {
-            navigator.moveToward(bot, standPos, 0.8, movementSpeed(handle.tier()), 0);
+            navigator.moveToward(bot, standPos, 0.8, movementSpeed(handle.tier()), 0,
+                    CompanionNavigator.NavPriority.OBJECTIVE);
             handle.setLastAction("go " + action);
             return true;
         }
@@ -3337,7 +3358,8 @@ public final class CompanionBrain {
             return false;
         }
         if (bot.getLocation().distance(standPos) > 2.8) {
-            navigator.moveToward(bot, standPos, 0.8, movementSpeed(handle.tier()), 0);
+            navigator.moveToward(bot, standPos, 0.8, movementSpeed(handle.tier()), 0,
+                    CompanionNavigator.NavPriority.OBJECTIVE);
             handle.setLastAction("go perk " + perk.getId());
             return true;
         }

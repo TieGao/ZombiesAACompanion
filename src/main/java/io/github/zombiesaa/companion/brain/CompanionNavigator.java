@@ -31,6 +31,28 @@ import java.util.UUID;
  * </ul>
  */
 public final class CompanionNavigator {
+    /** Priority tiers for pathing leases so lower/equal-priority modules never overwrite an active path mid-move. */
+    public enum NavPriority {
+        IDLE(900L),
+        COMBAT(800L),
+        OBJECTIVE(1_100L),
+        DODGE(500L),
+        CRITICAL(600L);
+
+        private final long commitMillis;
+
+        NavPriority(final long commitMillis) {
+            this.commitMillis = commitMillis;
+        }
+
+        public long commitMillis() {
+            return commitMillis;
+        }
+    }
+
+    private record NavLease(NavPriority priority, Location target, long untilMillis) {
+    }
+
     /** Optional per-entity dodge weight & threat classification (matches AutoDodge.java). */
     public interface ThreatClassifier {
         double weight(LivingEntity entity, double edgeDist);
@@ -93,6 +115,7 @@ public final class CompanionNavigator {
     private final Map<UUID, Set<Long>> reservedByBot = new HashMap<>();
     private final Map<UUID, Float> currentYaws = new HashMap<>();
     private final Map<UUID, DodgeState> dodges = new HashMap<>();
+    private final Map<UUID, NavLease> navLeases = new HashMap<>();
     private final Map<UUID, Double> lastMoveAngles = new HashMap<>();
     private final Map<UUID, Long> lastProgressAt = new HashMap<>();
     private final Map<UUID, Location> lastPositions = new HashMap<>();
@@ -236,8 +259,40 @@ public final class CompanionNavigator {
         intents.remove(id);
         dodges.remove(id);
         reservedByBot.remove(id);
+        navLeases.put(id, new NavLease(NavPriority.CRITICAL, target.clone(),
+                System.currentTimeMillis() + Math.max(150L, durationMillis)));
         boothHolds.put(id, new BoothHold(target.clone(), speed, jumpIfLow, braceWallX, braceCornerZ,
                 defaultYaw, defaultPitch, System.currentTimeMillis() + Math.max(150L, durationMillis)));
+    }
+
+    public boolean hasActiveDodge(final Player player) {
+        if (player == null) {
+            return false;
+        }
+        final DodgeState state = dodges.get(player.getUniqueId());
+        return state != null && System.currentTimeMillis() < state.untilMillis;
+    }
+
+    private boolean canAcquireNavLease(final UUID id, final NavPriority priority,
+                                       final Location target, final long now) {
+        final NavLease lease = navLeases.get(id);
+        if (lease == null || now >= lease.untilMillis) {
+            return true;
+        }
+        final boolean hasActiveMove = paths.containsKey(id) || intents.containsKey(id) || boothHolds.containsKey(id);
+        if (!hasActiveMove) {
+            return true;
+        }
+        if (priority.ordinal() > lease.priority.ordinal()) {
+            return true; // Strictly higher priority preempts immediately
+        }
+        if (priority.ordinal() < lease.priority.ordinal()) {
+            return false; // Never let lower priority overwrite an active higher-priority path
+        }
+        // Equal priority: allow refreshing the SAME destination, block switching to a conflicting target mid-lease
+        return lease.target != null && target != null
+                && lease.target.getWorld() != null && lease.target.getWorld().equals(target.getWorld())
+                && lease.target.distanceSquared(target) < 2.25;
     }
 
     public void clearExactSpot(final Player player) {
@@ -248,32 +303,41 @@ public final class CompanionNavigator {
 
     public void moveToward(final Player player, final Location target, final double stopDistance,
                            final double speed, final int goalRange) {
-        moveToward(player, target, stopDistance, speed, goalRange, false, false);
+        moveToward(player, target, stopDistance, speed, goalRange, false, false, NavPriority.COMBAT);
+    }
+
+    public void moveToward(final Player player, final Location target, final double stopDistance,
+                           final double speed, final int goalRange, final NavPriority priority) {
+        moveToward(player, target, stopDistance, speed, goalRange, false, false,
+                priority == null ? NavPriority.COMBAT : priority);
     }
 
     /** Forward sprint-jump pathing (rest refill / breakout): respects DangerZones, allows forward sprint-jumping. */
     public void moveTowardSprintJump(final Player player, final Location target, final double stopDistance,
                                      final double speed, final int goalRange) {
-        moveToward(player, target, stopDistance, speed, goalRange, false, true);
+        moveToward(player, target, stopDistance, speed, goalRange, false, true, NavPriority.OBJECTIVE);
     }
 
     /** Urgent forward sprint-jump pathing (R40+ booth entry / pre-round refill & return): never detours for danger zones. */
     public void moveTowardUrgent(final Player player, final Location target, final double stopDistance,
                                  final double speed, final int goalRange) {
         clearAimLock(player);
-        moveToward(player, target, stopDistance, speed, goalRange, true, true);
+        moveToward(player, target, stopDistance, speed, goalRange, true, true, NavPriority.CRITICAL);
     }
 
     private void moveToward(final Player player, final Location target, final double stopDistance,
                             final double speed, final int goalRange, final boolean urgent,
-                            final boolean allowSprintJump) {
+                            final boolean allowSprintJump, final NavPriority priority) {
         if (player == null || target == null || target.getWorld() == null
                 || !target.getWorld().equals(player.getWorld())) {
             return;
         }
         final UUID id = player.getUniqueId();
-        boothHolds.remove(id);
         final long now = System.currentTimeMillis();
+        if (!canAcquireNavLease(id, priority, target, now)) {
+            return;
+        }
+        boothHolds.remove(id);
         final PathState previous = paths.get(id);
         // Never throw away an active path mid-sprint-jump!
         // For urgent static destinations (booth rush / rest refill), keep the computed smooth path
@@ -284,6 +348,7 @@ public final class CompanionNavigator {
                 && (urgent
                 || (!isUpcomingPathInDanger(previous)
                 && (now - previous.computedAt <= REPATH_INTERVAL_MILLIS || !player.isOnGround())))) {
+            navLeases.put(id, new NavLease(priority, target.clone(), now + priority.commitMillis()));
             return;
         }
         // If we are mid-air on a jump and still have an active path to the same goal, wait until landing to repath
@@ -294,6 +359,7 @@ public final class CompanionNavigator {
         final PathContext context = buildPathContext(player, goalRange, urgent);
         final List<PathStep> rawSteps = CompanionPathfinder.findPathSteps(
                 player.getWorld(), player.getLocation(), target, context);
+        navLeases.put(id, new NavLease(priority, target.clone(), now + priority.commitMillis()));
         if (rawSteps.size() > 1) {
             final List<PathStep> smoothed = smoothPath(player.getWorld(), rawSteps, urgent);
             paths.put(id, new PathState(target.clone(), smoothed, now, speed, stopDistance, urgent, allowSprintJump));
@@ -452,8 +518,8 @@ public final class CompanionNavigator {
         final boolean highThreatRetreat = nearestHighDist <= 10.5 || nearestBlobClose;
         final boolean surrounded = closeCount >= 2 && angularSpread(threatAngles) > Math.toRadians(110.0);
 
-        // Different bots orbit in alternating directions so they flank instead of clumping
-        final long phase = now / 1_400L;
+        // Different bots orbit in alternating directions (3.2s phase + strong heading inertia prevents left-right jitter!)
+        final long phase = now / 3_200L;
         final int baseSign = ((id.hashCode() & 1) == 0) ? 1 : -1;
         final int strafeSign = ((phase & 1L) == 0L) ? baseSign : -baseSign;
         final Double previousAngle = lastMoveAngles.get(id);
@@ -661,7 +727,7 @@ public final class CompanionNavigator {
                 }
             }
             if (previousAngle != null) {
-                score += Math.cos(angle - previousAngle) * 1.25;
+                score += Math.cos(angle - previousAngle) * 2.20;
             }
             // Gently bias open-field kiting toward Park Entrance center (0, 72, 12) and discourage
             // drifting into the 3 outer areas (Roller Coaster / Ferris Wheel / Bumper Cars) unless needed.
@@ -698,8 +764,13 @@ public final class CompanionNavigator {
         if (target == null) {
             return false;
         }
+        if (!canAcquireNavLease(id, NavPriority.DODGE, target, now)) {
+            return false;
+        }
+        final long dodgeHoldMs = Math.max(420L, cooldownMillis);
         lastMoveAngles.put(id, bestAngle);
-        dodges.put(id, new DodgeState(target.clone(), now + Math.max(220L, cooldownMillis)));
+        dodges.put(id, new DodgeState(target.clone(), now + dodgeHoldMs));
+        navLeases.put(id, new NavLease(NavPriority.DODGE, target.clone(), now + dodgeHoldMs));
         boothHolds.remove(id);
         paths.remove(id);
         reservedByBot.remove(id);
@@ -715,7 +786,8 @@ public final class CompanionNavigator {
     static boolean isInOuterArea(final double x, final double z) {
         return x < -12.0
                 || x > 16.5
-                || z < -5.0
+                || z < -4.0
+                || (Math.abs(x) <= 5.5 && z <= -1.5)
                 || (x > 12.5 && (z > 17.5 || z < 10.5));
     }
 
@@ -796,6 +868,7 @@ public final class CompanionNavigator {
         paths.remove(id);
         reservedByBot.remove(id);
         dodges.remove(id);
+        navLeases.remove(id);
         ServerPlayerInput.stop(player);
     }
 
@@ -806,6 +879,7 @@ public final class CompanionNavigator {
         reservedByBot.remove(playerId);
         currentYaws.remove(playerId);
         dodges.remove(playerId);
+        navLeases.remove(playerId);
         lastMoveAngles.remove(playerId);
         lastProgressAt.remove(playerId);
         lastPositions.remove(playerId);
