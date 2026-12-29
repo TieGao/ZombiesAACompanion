@@ -231,9 +231,10 @@ public final class CompanionBrain {
     private final Map<String, BotReservation> windowRepairReservations = new HashMap<>();
     private final Map<UUID, OpeningPost> openingPostAssignments = new HashMap<>();
     private final Map<UUID, WorldEnderSpot> worldEnderSpotAssignments = new HashMap<>();
+    private final Map<UUID, Integer> giantPreAimAssignments = new HashMap<>();
     private final Map<UUID, UUID> activeReviversByTarget = new HashMap<>();
     private final Map<UUID, BotReservation> handsFreeRevivesByTarget = new HashMap<>();
-    // Trainee (LOW) imitation tracking: observe nearby players / bots buying armor, shotgun, or rolling chest
+    // Trainee (LOW) imitation tracking: observe nearby players / bots buying armor, shotgun, chest, or repairing windows
     private final Map<UUID, Integer> observedArmorOrderByPlayer = new HashMap<>();
     private final Set<UUID> observedShotgunOwners = new HashSet<>();
     private long recentArmorPurchaseAtMillis;
@@ -242,6 +243,9 @@ public final class CompanionBrain {
     private UUID recentShotgunBuyerUuid;
     private long recentChestOpenAtMillis;
     private UUID recentChestOpenerUuid;
+    private long recentWindowRepairAtMillis;
+    private String recentWindowRepairId;
+    private UUID recentWindowRepairerUuid;
     private UUID trackedSessionId;
     private Boolean handsFreeReviveSupported;
     private UUID doorFundCarrierUuid;
@@ -457,6 +461,7 @@ public final class CompanionBrain {
         windowRepairReservations.clear();
         openingPostAssignments.clear();
         worldEnderSpotAssignments.clear();
+        giantPreAimAssignments.clear();
         activeReviversByTarget.clear();
         handsFreeRevivesByTarget.clear();
         observedArmorOrderByPlayer.clear();
@@ -467,6 +472,9 @@ public final class CompanionBrain {
         recentShotgunBuyerUuid = null;
         recentChestOpenAtMillis = 0L;
         recentChestOpenerUuid = null;
+        recentWindowRepairAtMillis = 0L;
+        recentWindowRepairId = null;
+        recentWindowRepairerUuid = null;
         trackedSessionId = null;
         handsFreeReviveSupported = null;
         doorFundCarrierUuid = null;
@@ -525,6 +533,7 @@ public final class CompanionBrain {
             roundStartedAtMillis = now;
             allRemainingSpawnedSinceMillis = 0L;
             sawLiveZombieInTrackedRound = false;
+            giantPreAimAssignments.clear();
         }
         final int remaining = view.remainingZombies();
         final int liveCount = view.liveZombies().size();
@@ -1134,8 +1143,9 @@ public final class CompanionBrain {
             handle.clearPowerUpChase();
         }
 
-        // 5b. Active 9s Giant spawn warning evacuation: sprint clear of Giant spawn points BEFORE economy shopping!
-        if (giantWarningNow && shouldAvoidGiantSpawns(view, round)
+        // 5b. Active 9s Giant spawn warning evacuation (skip LOW — trainees don't know Giant spawns!):
+        //     sprint clear of Giant spawn points BEFORE economy shopping!
+        if (handle.tier() != CompanionTier.LOW && giantWarningNow && shouldAvoidGiantSpawns(view, round)
                 && isNearAnyGiantSpawn(bot.getLocation(), view, 12.5)) {
             final Location safeAnchor = new Location(bot.getWorld(),
                     GIANT_SAFE_ANCHOR_X, GIANT_SAFE_ANCHOR_Y, GIANT_SAFE_ANCHOR_Z);
@@ -1160,10 +1170,11 @@ public final class CompanionBrain {
             return;
         }
 
-        // 6a. Giant-round spawn-point evacuation (synced from AiPlan, escalated during 9s warning lead):
+        // 6a. Giant-round spawn-point evacuation (skip LOW — trainees don't know Giant spawns or RC Blob refuge!):
         final double giantEvacRadius = giantWarningNow ? 12.5 : 10.5;
         final boolean centerFlooded = isCenterFloodedByBlobs(view);
-        if (shouldAvoidGiantSpawns(view, round) && isNearAnyGiantSpawn(bot.getLocation(), view, giantEvacRadius)) {
+        if (handle.tier() != CompanionTier.LOW && shouldAvoidGiantSpawns(view, round)
+                && isNearAnyGiantSpawn(bot.getLocation(), view, giantEvacRadius)) {
             final Location safeAnchor = (coasterOpenNow && (centerFlooded || hasAnyLiveGiant(view)))
                     ? new Location(bot.getWorld(), RC_GIANT_AWNING_X, RC_GIANT_AWNING_Y, RC_GIANT_AWNING_Z)
                     : new Location(bot.getWorld(), GIANT_SAFE_ANCHOR_X, GIANT_SAFE_ANCHOR_Y, GIANT_SAFE_ANCHOR_Z);
@@ -1175,13 +1186,26 @@ public final class CompanionBrain {
             handle.setLastAction(giantWarningNow ? "evacuate giant warning" : "evacuate giant spawn");
             return;
         }
+        // 6a-giant-preaim. Grandmaster (EXTREME) Giant Warning Pre-Aim:
+        // When the 9s Giant spawn warning sounds on non-booth rounds, each EXTREME bot holds
+        // its Zapper and pre-aims one of the 3 Giant spawn points (non-repeating!) when safe.
+        if (handle.tier() == CompanionTier.EXTREME && giantWarningNow
+                && !boothRound && !survivalThreatened
+                && shouldAvoidGiantSpawns(view, round)
+                && (visibleTarget == null || edgeDistance(bot, visibleTarget) > 7.5)) {
+            if (tryPreAimGiantSpawnWithZapper(handle, bot, view)) {
+                handle.setLastAction("pre-aim giant spawn");
+                return;
+            }
+        }
         // When Blobs flood Park Entrance center & Roller Coaster is open, prefer the Roller Coaster refuge
         // (-24, 71, 31 near chest; or -24, 71, 25 awning if a Giant is live) instead of getting boxed in center!
+        // LOW (Trainee) bots do NOT know the Roller Coaster Blob refuge strategy and never retreat there.
         // Do NOT stay trapped in refuge if no target has been seen for >= 5s and <= 6 stragglers remain (e.g. wall-stuck Blob).
         final boolean stuckStragglerHunt = visibleTarget == null
                 && view.remainingZombies() > 0 && view.remainingZombies() <= 6
                 && (now - handle.lastSawTargetAtMillis()) >= 5_000L;
-        if (coasterOpenNow && centerFlooded && !stuckStragglerHunt) {
+        if (handle.tier() != CompanionTier.LOW && coasterOpenNow && centerFlooded && !stuckStragglerHunt) {
             final boolean giantLive = hasAnyLiveGiant(view);
             final Location refuge = giantLive
                     ? new Location(bot.getWorld(), RC_GIANT_AWNING_X, RC_GIANT_AWNING_Y, RC_GIANT_AWNING_Z)
@@ -1416,24 +1440,31 @@ public final class CompanionBrain {
                 handle.clearHuntCommit();
                 // Do not camp/patrol in the 3 outer areas (Roller Coaster / Ferris Wheel / Bumper Cars):
                 // smoothly return to Park Entrance arena center (0, 72, 12) when no shop/chest task is active!
-                final Location curLoc = bot.getLocation();
-                if (!centerFlooded && CompanionNavigator.isInOuterArea(curLoc.getX(), curLoc.getZ())) {
-                    navigator.moveToward(bot, new Location(bot.getWorld(),
-                                    ARENA_CENTER_X, 71.0, ARENA_CENTER_Z),
-                            5.5, movementSpeed(handle.tier()) * 0.92, 2,
-                            CompanionNavigator.NavPriority.IDLE);
-                    handle.setLastAction("return arena center");
-                    return;
-                }
-                // If standing right against a wall / edge with no target, drift toward open arena center
-                if (!isSightlineOpen(bot, curLoc.getYaw(), 3.0)) {
-                    navigator.moveToward(bot, new Location(bot.getWorld(),
-                                    ARENA_CENTER_X, 71.0, ARENA_CENTER_Z),
-                            3.5, movementSpeed(handle.tier()) * 0.85, 2,
-                            CompanionNavigator.NavPriority.IDLE);
+                // LOW (Trainee) bots never lock themselves to arena center or deliberately look at center.
+                if (handle.tier() == CompanionTier.LOW) {
+                    if (tickTraineeIdleRoamOrWindow(handle, bot, view, now, passiveReviving)) {
+                        return;
+                    }
                 } else {
-                    // Purposeful human look ONLY when stationary (never look around randomly while sprinting/moving!)
-                    humanGlanceScan(handle, bot, view, now);
+                    final Location curLoc = bot.getLocation();
+                    if (!centerFlooded && CompanionNavigator.isInOuterArea(curLoc.getX(), curLoc.getZ())) {
+                        navigator.moveToward(bot, new Location(bot.getWorld(),
+                                        ARENA_CENTER_X, 71.0, ARENA_CENTER_Z),
+                                5.5, movementSpeed(handle, now) * 0.92, 2,
+                                CompanionNavigator.NavPriority.IDLE);
+                        handle.setLastAction("return arena center");
+                        return;
+                    }
+                    // If standing right against a wall / edge with no target, drift toward open arena center
+                    if (!isSightlineOpen(bot, curLoc.getYaw(), 3.0)) {
+                        navigator.moveToward(bot, new Location(bot.getWorld(),
+                                        ARENA_CENTER_X, 71.0, ARENA_CENTER_Z),
+                                3.5, movementSpeed(handle, now) * 0.85, 2,
+                                CompanionNavigator.NavPriority.IDLE);
+                    } else {
+                        // Purposeful human look ONLY when stationary (never look around randomly while sprinting/moving!)
+                        humanGlanceScan(handle, bot, view, now);
+                    }
                 }
             }
         } else {
@@ -1466,12 +1497,25 @@ public final class CompanionBrain {
             }
         }
 
+        // LOW (Trainee) bots never lock themselves to Park Entrance center:
+        // they follow a chosen carry ("mentor"), wander unlocked areas aimlessly, or squat at a witnessed window.
+        if (handle.tier() == CompanionTier.LOW) {
+            if (tickTraineeIdleRoamOrWindow(handle, bot, view, now, passiveReviving)) {
+                return;
+            }
+            if (!navigator.hasActiveDodge(bot)) {
+                navigator.brake(bot);
+            }
+            handle.setLastAction("trainee wander");
+            return;
+        }
+
         // Never linger/patrol inside the 3 outer areas (Roller Coaster / Ferris Wheel / Bumper Cars):
         // return to Park Entrance arena center (0, 72, 12) once shopping/upgrading is done
         // (unless Park Entrance center is flooded with Blobs and we are sheltering in Roller Coaster!).
         if (!centerFlooded && CompanionNavigator.isInOuterArea(bot.getLocation().getX(), bot.getLocation().getZ())) {
             navigator.moveToward(bot, new Location(bot.getWorld(), ARENA_CENTER_X, 71.0, ARENA_CENTER_Z),
-                    5.5, movementSpeed(handle.tier()) * 0.92, 2,
+                    5.5, movementSpeed(handle, now) * 0.92, 2,
                     CompanionNavigator.NavPriority.IDLE);
             handle.setLastAction("return arena center");
             return;
@@ -4555,13 +4599,243 @@ public final class CompanionBrain {
                 recentArmorBuyerUuid = uid;
             }
             final Player online = Bukkit.getPlayer(uid);
-            if (online != null && online.isOnline() && ownsFamily(online, WeaponFamily.SHOTGUN)) {
-                if (observedShotgunOwners.add(uid) && view.round() >= 1) {
-                    recentShotgunPurchaseAtMillis = now;
-                    recentShotgunBuyerUuid = uid;
+            if (online != null && online.isOnline()) {
+                if (ownsFamily(online, WeaponFamily.SHOTGUN)) {
+                    if (observedShotgunOwners.add(uid) && view.round() >= 1) {
+                        recentShotgunPurchaseAtMillis = now;
+                        recentShotgunBuyerUuid = uid;
+                    }
+                }
+                // Observe someone crouching right next to a broken window (repairing it)
+                if (online.isSneaking() && view.map() != null && view.session() != null) {
+                    for (final WindowDefinition w : view.map().windows()) {
+                        if (view.session().getBrokenBoards(w.id()) <= 0) {
+                            continue;
+                        }
+                        final Location trig = blockCenter(online, w.trigger());
+                        if (online.getWorld().equals(trig.getWorld())
+                                && online.getLocation().distanceSquared(trig) <= 2.4 * 2.4) {
+                            recentWindowRepairAtMillis = now;
+                            recentWindowRepairId = w.id();
+                            recentWindowRepairerUuid = uid;
+                            break;
+                        }
+                    }
                 }
             }
         }
+    }
+
+    /**
+     * Grandmaster (EXTREME) Giant warning pre-aim: assigns each EXTREME bot one of the 3
+     * Giant spawn points without duplicates, equips Zapper, and pre-aims the spawn point
+     * so the Giant is blasted the instant it materializes!
+     */
+    private boolean tryPreAimGiantSpawnWithZapper(final CompanionHandle handle, final Player bot,
+                                                  final GameView view) {
+        final List<Location> spawns = collectGiantSpawnLocations(bot.getWorld(), view);
+        if (spawns.isEmpty()) {
+            return false;
+        }
+        int assignedIdx = giantPreAimAssignments.getOrDefault(bot.getUniqueId(), -1);
+        if (assignedIdx < 0 || assignedIdx >= spawns.size()) {
+            final Set<Integer> taken = new HashSet<>(giantPreAimAssignments.values());
+            final List<Integer> candidates = new java.util.ArrayList<>();
+            for (int i = 0; i < spawns.size(); i++) {
+                candidates.add(i);
+            }
+            java.util.Collections.shuffle(candidates, ThreadLocalRandom.current());
+            assignedIdx = candidates.get(0);
+            for (final int idx : candidates) {
+                if (!taken.contains(idx)) {
+                    assignedIdx = idx;
+                    break;
+                }
+            }
+            giantPreAimAssignments.put(bot.getUniqueId(), assignedIdx);
+        }
+        final Location spawnLoc = spawns.get(assignedIdx);
+        final Location aimPoint = spawnLoc.clone().add(0.0, 3.2, 0.0);
+        // Switch hotbar to Zapper (highest-priority burst weapon against Giant spawn!)
+        for (int slot = 1; slot <= 3; slot++) {
+            final WeaponType w = actions.weaponOf(bot.getInventory().getItem(slot));
+            if (w != null && w.getFamily() == WeaponFamily.ZAPPER) {
+                selectHotbarSync(bot, slot);
+                break;
+            }
+        }
+        navigator.brake(bot);
+        final Location dir = aimPoint.clone().subtract(bot.getEyeLocation());
+        if (dir.lengthSquared() > 0.01) {
+            dir.setDirection(dir.toVector());
+            smoothLookToward(bot, dir.getYaw(), clampPitch(dir.getPitch()),
+                    aimTurnSpeedYaw(handle.tier()), aimTurnSpeedPitch(handle.tier()), 8.0f, 350L);
+        }
+        return true;
+    }
+
+    private List<Location> collectGiantSpawnLocations(final org.bukkit.World world, final GameView view) {
+        final List<Location> out = new java.util.ArrayList<>(3);
+        if (world == null) {
+            return out;
+        }
+        final List<io.github.zombiesaa.map.SpawnPos> configured = view != null && view.map() != null
+                ? view.map().giantSpawnPoints() : List.of();
+        if (!configured.isEmpty()) {
+            for (final io.github.zombiesaa.map.SpawnPos sp : configured) {
+                out.add(new Location(world, sp.x(), sp.y(), sp.z()));
+            }
+            return out;
+        }
+        if (view == null || view.mapId() == null || "aa".equalsIgnoreCase(view.mapId())) {
+            for (final double[] sp : DEFAULT_AA_GIANT_SPAWNS) {
+                out.add(new Location(world, sp[0], sp[1], sp[2]));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Trainee (LOW) idle ecology:
+     * 1. Occasionally copies a player/bot repairing a window right in front of it (<= 14m),
+     *    squatting at that window for 12-26s before randomly getting bored and leaving — never
+     *    deliberately hunting across the map for broken windows!
+     * 2. Otherwise alternates between following a chosen carry ("mentor") anywhere on the map
+     *    and wandering aimlessly across unlocked areas (never looking at or locking to center).
+     */
+    private boolean tickTraineeIdleRoamOrWindow(final CompanionHandle handle, final Player bot,
+                                                final GameView view, final long now,
+                                                final boolean passiveReviving) {
+        final double spd = movementSpeed(handle, now);
+        final boolean randJump = handle.randomSprintJumpActive(now);
+
+        // 1. Witnessed window-repair imitation (only if saw someone repair within 14m recently!)
+        if (handle.traineeWatchedWindowId() == null
+                && recentWindowRepairId != null
+                && (now - recentWindowRepairAtMillis) <= 10_000L
+                && !bot.getUniqueId().equals(recentWindowRepairerUuid)) {
+            final WindowDefinition witnessed = findWindowById(view, recentWindowRepairId);
+            if (witnessed != null && isWindowAreaUnlocked(view, witnessed.area())) {
+                final Location trig = blockCenter(bot, witnessed.trigger());
+                if (bot.getLocation().distanceSquared(trig) <= 14.0 * 14.0) {
+                    // Squat at this witnessed window for 12-26s (sometimes gets bored early)
+                    final long holdMs = 12_000L + ThreadLocalRandom.current().nextLong(14_000L);
+                    handle.setTraineeWatchedWindow(witnessed.id(), now + holdMs);
+                }
+            }
+        }
+        if (handle.traineeWatchedWindowId() != null) {
+            if (now > handle.traineeWatchedWindowUntilMillis()
+                    || hasAnyThreatWithinEdge(bot, view, 4.5)) {
+                handle.clearTraineeWatchedWindow();
+            } else {
+                final WindowDefinition win = findWindowById(view, handle.traineeWatchedWindowId());
+                if (win == null) {
+                    handle.clearTraineeWatchedWindow();
+                } else {
+                    final Location trig = blockCenter(bot, win.trigger());
+                    final double horiz = Math.hypot(
+                            bot.getLocation().getX() - trig.getX(),
+                            bot.getLocation().getZ() - trig.getZ());
+                    if (horiz > 1.45) {
+                        navigator.moveToward(bot, trig, 0.75, spd, 0, randJump,
+                                CompanionNavigator.NavPriority.IDLE);
+                        setBotSneaking(bot, passiveReviving);
+                    } else {
+                        navigator.brake(bot);
+                        setBotSneaking(bot, true);
+                    }
+                    handle.setLastAction("trainee squat window");
+                    return true;
+                }
+            }
+        }
+
+        // 2. Periodically pick between following a chosen carry ("mentor") or wandering aimlessly
+        if (now >= handle.traineeRoamModeUntilMillis()) {
+            final ThreadLocalRandom rng = ThreadLocalRandom.current();
+            final boolean followMentor = rng.nextInt(100) < 55;
+            UUID chosenMentor = null;
+            if (followMentor && view != null) {
+                int bestKills = -1;
+                for (final GamePlayer member : view.players()) {
+                    if (member == null || member.isDowned() || member.isDead()
+                            || member.getUuid().equals(bot.getUniqueId())) {
+                        continue;
+                    }
+                    final Player candidate = Bukkit.getPlayer(member.getUuid());
+                    if (candidate == null || !candidate.isOnline()
+                            || !candidate.getWorld().equals(bot.getWorld())) {
+                        continue;
+                    }
+                    // Slight preference for human owner or highest-kill carry
+                    final int score = member.getKills() + (member.getUuid().equals(handle.ownerId()) ? 15 : 0);
+                    if (score > bestKills) {
+                        bestKills = score;
+                        chosenMentor = member.getUuid();
+                    }
+                }
+            }
+            final long duration = 14_000L + rng.nextLong(16_000L);
+            handle.setTraineeRoamMode(followMentor && chosenMentor != null, chosenMentor, now + duration);
+            handle.setTraineeRoamGoal(null);
+        }
+
+        if (handle.traineeFollowMentorMode() && handle.traineeMentorUuid() != null) {
+            final Player mentor = Bukkit.getPlayer(handle.traineeMentorUuid());
+            if (mentor != null && mentor.isOnline() && mentor.getWorld().equals(bot.getWorld())) {
+                final Location anchor = formationAnchor(handle.slot(), mentor.getLocation());
+                if (bot.getLocation().distance(anchor) > 4.2) {
+                    navigator.moveToward(bot, anchor, 2.8, spd, 2, randJump,
+                            CompanionNavigator.NavPriority.IDLE);
+                    handle.setLastAction("trainee follow " + mentor.getName());
+                    return true;
+                }
+                navigator.brake(bot);
+                handle.setLastAction("trainee hang with " + mentor.getName());
+                return true;
+            }
+        }
+
+        // Aimless wandering across unlocked areas (never forces Park Entrance center or center gaze!)
+        Location roamGoal = handle.traineeRoamGoal();
+        if (roamGoal == null || !roamGoal.getWorld().equals(bot.getWorld())
+                || bot.getLocation().distanceSquared(roamGoal) <= 2.5 * 2.5) {
+            roamGoal = pickTraineeRandomWanderSpot(bot, view);
+            handle.setTraineeRoamGoal(roamGoal);
+        }
+        if (roamGoal != null) {
+            navigator.moveToward(bot, roamGoal, 1.8, spd, 2, randJump,
+                    CompanionNavigator.NavPriority.IDLE);
+            handle.setLastAction("trainee wander");
+            return true;
+        }
+        return false;
+    }
+
+    private Location pickTraineeRandomWanderSpot(final Player bot, final GameView view) {
+        final List<Location> pool = new java.util.ArrayList<>();
+        final org.bukkit.World w = bot.getWorld();
+        // Scattered spots around Park Entrance (deliberately NOT focused on center 0,72,12)
+        pool.add(new Location(w, -10.5, 71.0, 22.5));
+        pool.add(new Location(w, 10.5, 71.0, 22.5));
+        pool.add(new Location(w, -9.5, 71.0, 4.5));
+        pool.add(new Location(w, 9.5, 71.0, 4.5));
+        pool.add(new Location(w, 0.5, 71.0, 25.5));
+        pool.add(new Location(w, -2.5, 71.0, -1.5));
+        if (isDoorOpen(view, DOOR_ROLLER_COASTER)) {
+            pool.add(new Location(w, -22.5, 71.0, 28.5));
+            pool.add(new Location(w, -19.5, 71.0, 21.5));
+        }
+        if (isDoorOpen(view, DOOR_FERRIS_WHEEL)) {
+            pool.add(new Location(w, 19.5, 71.0, 27.5));
+            pool.add(new Location(w, 17.5, 71.0, 21.5));
+        }
+        if (isDoorOpen(view, DOOR_BUMPER_CARS)) {
+            pool.add(new Location(w, 17.5, 71.0, -2.5));
+            pool.add(new Location(w, 18.5, 71.0, 6.5));
+        }
+        return pool.get(ThreadLocalRandom.current().nextInt(pool.size()));
     }
 
     /**

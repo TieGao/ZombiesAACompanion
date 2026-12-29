@@ -78,6 +78,12 @@ public final class CompanionHandle {
     private boolean randomWalkOnlyMode;
     private double traineeStrafeAngle = Double.NaN;
     private long traineeStrafeUntilMillis;
+    private UUID traineeMentorUuid;
+    private long traineeRoamModeUntilMillis;
+    private boolean traineeFollowMentorMode;
+    private Location traineeRoamGoal;
+    private String traineeWatchedWindowId;
+    private long traineeWatchedWindowUntilMillis;
 
     public record RememberedPowerUp(UUID entityId, Location location, Material material,
                                     long firstSeenAtMillis) {
@@ -617,6 +623,50 @@ public final class CompanionHandle {
     public void setTraineeStrafe(final double angle, final long untilMillis) {
         this.traineeStrafeAngle = angle;
         this.traineeStrafeUntilMillis = untilMillis;
+    }
+
+    public UUID traineeMentorUuid() {
+        return traineeMentorUuid;
+    }
+
+    public boolean traineeFollowMentorMode() {
+        return traineeFollowMentorMode;
+    }
+
+    public long traineeRoamModeUntilMillis() {
+        return traineeRoamModeUntilMillis;
+    }
+
+    public void setTraineeRoamMode(final boolean followMentor, final UUID mentorUuid, final long untilMillis) {
+        this.traineeFollowMentorMode = followMentor;
+        this.traineeMentorUuid = mentorUuid;
+        this.traineeRoamModeUntilMillis = untilMillis;
+    }
+
+    public Location traineeRoamGoal() {
+        return traineeRoamGoal;
+    }
+
+    public void setTraineeRoamGoal(final Location goal) {
+        this.traineeRoamGoal = goal == null ? null : goal.clone();
+    }
+
+    public String traineeWatchedWindowId() {
+        return traineeWatchedWindowId;
+    }
+
+    public long traineeWatchedWindowUntilMillis() {
+        return traineeWatchedWindowUntilMillis;
+    }
+
+    public void setTraineeWatchedWindow(final String windowId, final long untilMillis) {
+        this.traineeWatchedWindowId = windowId;
+        this.traineeWatchedWindowUntilMillis = untilMillis;
+    }
+
+    public void clearTraineeWatchedWindow() {
+        this.traineeWatchedWindowId = null;
+        this.traineeWatchedWindowUntilMillis = 0L;
     }
 
     public boolean updateStage(final String newStage, final long now) {
