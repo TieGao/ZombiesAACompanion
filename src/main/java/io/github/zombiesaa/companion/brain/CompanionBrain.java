@@ -1244,8 +1244,9 @@ public final class CompanionBrain {
         if (handle.tier() == CompanionTier.EXTREME && giantWarningNow
                 && !boothRound && !survivalThreatened
                 && shouldAvoidGiantSpawns(view, round)
-                && (visibleTarget == null || edgeDistance(bot, visibleTarget) > 7.5)) {
-            if (tryPreAimGiantSpawnWithZapper(handle, bot, view)) {
+                && (visibleTarget == null
+                || (visibleTarget.getType() != EntityType.GIANT && edgeDistance(bot, visibleTarget) > 7.5))) {
+            if (tryPreAimGiantSpawnWithZapper(handle, bot, view, round, now)) {
                 handle.setLastAction("pre-aim giant spawn");
                 return;
             }
@@ -4811,12 +4812,46 @@ public final class CompanionBrain {
     }
 
     /**
+     * True during the post-spawn grace window of a Giant wave ({@code elapsed >= waveAtMillis + 350ms}),
+     * meaning the Giant(s) for this wave have already materialized.
+     */
+    private boolean hasActiveGiantWaveSpawned(final GameView view, final int round, final long now) {
+        if (view == null || view.map() == null || view.session() == null || roundStartedAtMillis <= 0L) {
+            return false;
+        }
+        final RoundDefinition roundDef = view.map().round(round, view.session().getDifficulty()).orElse(null);
+        if (roundDef == null) {
+            return false;
+        }
+        final long elapsed = now - roundStartedAtMillis;
+        for (final WaveDefinition wave : roundDef.waves()) {
+            boolean hasGiant = false;
+            for (final ZombieKind kind : wave.zombies().keySet()) {
+                if (isGiantKind(kind)) {
+                    hasGiant = true;
+                    break;
+                }
+            }
+            if (!hasGiant) {
+                continue;
+            }
+            final long waveAtMillis = wave.atSeconds() * 1_000L;
+            if (elapsed >= waveAtMillis + 350L && elapsed <= waveAtMillis + GIANT_WARNING_GRACE_MILLIS) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Grandmaster (EXTREME) Giant warning pre-aim: assigns each EXTREME bot one of the 3
      * Giant spawn points without duplicates, equips Zapper, and pre-aims the spawn point
-     * so the Giant is blasted the instant it materializes!
+     * so the Giant is blasted the instant it materializes. If the Giant spawns at one of
+     * the OTHER 2 points (pre-aim miss), immediately sweeps the remaining 2 points instead
+     * of staring blankly at the empty spot!
      */
     private boolean tryPreAimGiantSpawnWithZapper(final CompanionHandle handle, final Player bot,
-                                                  final GameView view) {
+                                                  final GameView view, final int round, final long now) {
         final List<Location> spawns = collectGiantSpawnLocations(bot.getWorld(), view);
         if (spawns.isEmpty()) {
             return false;
@@ -4837,6 +4872,48 @@ public final class CompanionBrain {
                 }
             }
             giantPreAimAssignments.put(bot.getUniqueId(), assignedIdx);
+        }
+
+        // If the Giant wave has already spawned (or a Giant is already live) and our pre-aimed spot
+        // is empty, immediately sweep the remaining 2 Giant spawn points instead of staring at thin air!
+        final boolean waveSpawned = hasActiveGiantWaveSpawned(view, round, now);
+        final boolean anyGiantLive = hasAnyLiveGiant(view);
+        if (waveSpawned || anyGiantLive) {
+            final Location currentSpot = spawns.get(assignedIdx);
+            boolean giantAtCurrentSpot = false;
+            int liveGiantSpotIdx = -1;
+            for (final LivingEntity mob : view.liveZombies()) {
+                if (mob == null || !mob.isValid() || mob.isDead() || mob.getType() != EntityType.GIANT) {
+                    continue;
+                }
+                if (mob.getWorld().equals(currentSpot.getWorld())
+                        && mob.getLocation().distanceSquared(currentSpot) <= 6.5 * 6.5) {
+                    giantAtCurrentSpot = true;
+                    break;
+                }
+                if (liveGiantSpotIdx < 0) {
+                    for (int i = 0; i < spawns.size(); i++) {
+                        if (i != assignedIdx && mob.getWorld().equals(spawns.get(i).getWorld())
+                                && mob.getLocation().distanceSquared(spawns.get(i)) <= 8.5 * 8.5) {
+                            liveGiantSpotIdx = i;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (giantAtCurrentSpot) {
+                // Giant is right at our pre-aimed spot — hand off immediately to combat so we shoot it!
+                return false;
+            }
+            if (liveGiantSpotIdx >= 0) {
+                // Pre-aim missed: Giant spawned at one of the other 2 points -> snap immediately to it!
+                assignedIdx = liveGiantSpotIdx;
+                giantPreAimAssignments.put(bot.getUniqueId(), assignedIdx);
+            } else if (waveSpawned && spawns.size() > 1) {
+                // Wave timer passed and our spot is empty -> rapidly cycle the remaining 2 spawn points every 550ms
+                final int step = (int) ((now / 550L) % spawns.size());
+                assignedIdx = (assignedIdx + (step == 0 ? 1 : step)) % spawns.size();
+            }
         }
         final Location spawnLoc = spawns.get(assignedIdx);
         final Location aimPoint = spawnLoc.clone().add(0.0, 3.2, 0.0);
