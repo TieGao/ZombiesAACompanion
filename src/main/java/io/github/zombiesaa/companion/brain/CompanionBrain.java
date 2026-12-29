@@ -275,10 +275,12 @@ public final class CompanionBrain {
         final List<CompanionPathfinder.DangerZone> zones = new java.util.ArrayList<>();
 
         // Dead-end trap avoidance: Park Entrance front gate alcove (0, 71, -6)
-        // ONLY on Slime/Magma Blob rounds (round >= 10 with Blobs in wave or live) so early
-        // and non-Blob rounds can freely enter (0, 70, -10) to pick up Power-Ups and fight!
+        // ONLY on Blob rounds when an active Blob swarm (>= 3 live Blobs) is actually present!
+        // When only 1-2 straggler Blobs remain (e.g. stuck in a wall), lift the gate ban so bots
+        // can freely exit/enter to finish them instead of getting trapped wasting time.
         if ((view.mapId() == null || "aa".equalsIgnoreCase(view.mapId()))
-                && isBlobRound(view, round)) {
+                && isBlobRound(view, round)
+                && countLiveBlobs(view) >= 3) {
             zones.add(new CompanionPathfinder.DangerZone(0.0, 71.0, -6.0, 5.5, 110.0));
         }
 
@@ -1135,7 +1137,11 @@ public final class CompanionBrain {
         }
         // When Blobs flood Park Entrance center & Roller Coaster is open, prefer the Roller Coaster refuge
         // (-24, 71, 31 near chest; or -24, 71, 25 awning if a Giant is live) instead of getting boxed in center!
-        if (coasterOpenNow && centerFlooded) {
+        // Do NOT stay trapped in refuge if no target has been seen for >= 5s and <= 6 stragglers remain (e.g. wall-stuck Blob).
+        final boolean stuckStragglerHunt = visibleTarget == null
+                && view.remainingZombies() > 0 && view.remainingZombies() <= 6
+                && (now - handle.lastSawTargetAtMillis()) >= 5_000L;
+        if (coasterOpenNow && centerFlooded && !stuckStragglerHunt) {
             final boolean giantLive = hasAnyLiveGiant(view);
             final Location refuge = giantLive
                     ? new Location(bot.getWorld(), RC_GIANT_AWNING_X, RC_GIANT_AWNING_Y, RC_GIANT_AWNING_Z)
@@ -1407,6 +1413,19 @@ public final class CompanionBrain {
     private static boolean isCubeBlob(final LivingEntity mob) {
         return mob != null && (mob instanceof Slime || mob instanceof MagmaCube
                 || mob.getType() == EntityType.SLIME || mob.getType() == EntityType.MAGMA_CUBE);
+    }
+
+    private int countLiveBlobs(final GameView view) {
+        if (view == null || view.liveZombies().isEmpty()) {
+            return 0;
+        }
+        int count = 0;
+        for (final LivingEntity mob : view.liveZombies()) {
+            if (mob != null && mob.isValid() && !mob.isDead() && isCubeBlob(mob)) {
+                count++;
+            }
+        }
+        return count;
     }
 
     /** True when Slime/Magma Blobs are flooding the Park Entrance plaza. */
@@ -3586,16 +3605,18 @@ public final class CompanionBrain {
                 hitSet.add(other);
             }
 
-            // Strictly respect protected Blobs in the 10m chain radius unless HP <= 35%
+            // NEVER waste economy by using Lightning Rod on Blobs (flat 50G + huge damage, whether
+            // growing OR max-size!) unless true near-death emergency (HP <= 35%) or Mega Blob boss.
             if (hpRatio > 0.35) {
-                boolean hitsProtectedBlob = false;
+                boolean hitsBlob = false;
                 for (final LivingEntity hit : hitSet) {
-                    if (isProtectedBlob(hit, view, instaKill)) {
-                        hitsProtectedBlob = true;
+                    if (isProtectedBlob(hit, view, instaKill)
+                            || (isCubeBlob(hit) && hit.getMaxHealth() < 260.0)) {
+                        hitsBlob = true;
                         break;
                     }
                 }
-                if (hitsProtectedBlob) {
+                if (hitsBlob) {
                     continue;
                 }
             }
@@ -4167,6 +4188,9 @@ public final class CompanionBrain {
         luckyChest.releaseChestApproachReservation(chest.id(), bot.getUniqueId());
         if (gp.getGold() < goldBefore) {
             luckyChest.recordOpenedLock(chest.id(), bot, now, shoppingSpree);
+            if (!shoppingSpree) {
+                handle.markChestRollAttempted();
+            }
         }
     }
 
@@ -4906,10 +4930,11 @@ public final class CompanionBrain {
                     && CompanionNavigator.isInOuterArea(item.getLocation().getX(), item.getLocation().getZ())) {
                 continue;
             }
-            // On Blob rounds only, skip non-Spree drops inside the front-gate dead-end alcove
-            // so bots don't fight the (0, 71, -6) Blob-trap DangerZone and get boxed in.
+            // On Blob rounds with an active Blob swarm (>= 3 Blobs), skip non-Spree drops inside
+            // the front-gate dead-end alcove so bots don't get boxed in.
             if (mat != Material.ENDER_CHEST
                     && isBlobRound(view, view.round())
+                    && countLiveBlobs(view) >= 3
                     && CompanionNavigator.isInEntranceGateAlcove(item.getLocation().getX(), item.getLocation().getZ())) {
                 continue;
             }

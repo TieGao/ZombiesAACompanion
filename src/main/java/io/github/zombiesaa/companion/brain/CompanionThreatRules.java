@@ -337,19 +337,24 @@ final class CompanionThreatRules {
             return false;
         }
         final int round = view == null ? 0 : view.round();
-        // R40+ late-game booth defense never farms Blobs (prevents R43 Slime Blob wall deadlock!)
-        if (round >= 40 || round == 25 || round == 35 || round == 56 || round == 57) {
+        // R60+ pure late-game survival & Mega split-chain rounds never farm Blobs.
+        // R40-R59 eco/Blob rounds (e.g. R43 Slime Blobs) STILL protect growing Blobs when no
+        // high-threat boss/swarm is active so bots earn full eco gold before R60!
+        if (round >= 60 || round == 25 || round == 35 || round == 56 || round == 57) {
             return false;
         }
-        // R1-R39: if any Giant is live OR Zombie Wolves are threatening the bot, suspend Blob
-        // protection so Zapper chain lightning & gunfire prioritize survival immediately!
+        // Suspend Blob protection whenever survival threats (Giants, Old Ones, Da Bombs,
+        // Mini Space Blasters, 2+ Wolves, or R40+ heavy swarms > 18 mobs) are active!
         if (view != null) {
+            if (round >= 40 && view.liveZombies().size() > 18) {
+                return false;
+            }
             int wolfCount = 0;
             for (final LivingEntity other : view.liveZombies()) {
                 if (other == null || !other.isValid() || other.isDead()) {
                     continue;
                 }
-                if (isGiant(other)) {
+                if (isGiant(other) || (round >= 40 && isHighThreatRetreatMob(other))) {
                     return false;
                 }
                 if (other.getType() == EntityType.WOLF && ++wolfCount >= 2) {

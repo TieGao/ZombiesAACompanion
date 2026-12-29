@@ -54,7 +54,8 @@ public final class CompanionHandle {
     private long lastYieldShotAtMillis;
     private int chestDesire = 80;
     private int lastDesireRecoveryRound = -1;
-    private boolean rollDesireAcceptedThisRound = true;
+    private boolean chestGaveUpThisRound;
+    private boolean chestRollDecisionPending = true;
     private String lastScoredChestReveal = "";
     private String stage = "前期发育";
     private String lastAnnouncedStage = "";
@@ -450,8 +451,8 @@ public final class CompanionHandle {
 
     /**
      * Called once per tick with the current round: recovers +10 chest desire on every new
-     * round (up to 100) and rolls a per-round probabilistic willingness check based on
-     * {@link #chestDesire} (0..100%).
+     * round (up to 100) and resets the per-round give-up flag so the bot can evaluate
+     * {@code min(100, chestDesire * 2)%} before each chest roll attempt.
      */
     public void onRoundObserved(final int round) {
         if (round <= 0 || round == lastDesireRecoveryRound) {
@@ -461,19 +462,35 @@ public final class CompanionHandle {
             adjustChestDesire(10);
         }
         lastDesireRecoveryRound = round;
-        if (chestDesire <= 0) {
-            rollDesireAcceptedThisRound = false;
-        } else if (chestDesire >= 100) {
-            rollDesireAcceptedThisRound = true;
-        } else {
-            rollDesireAcceptedThisRound = java.util.concurrent.ThreadLocalRandom.current()
-                    .nextInt(100) < chestDesire;
-        }
+        chestGaveUpThisRound = false;
+        chestRollDecisionPending = true;
     }
 
+    /**
+     * Per-roll willingness check: evaluates {@code min(100, chestDesire * 2)%} once before
+     * each chest roll; if the check fails, the bot gives up normal chest rolling for the
+     * remainder of this round.
+     */
     public boolean wantsChestRollThisRound(final int round) {
         onRoundObserved(round);
-        return chestDesire > 0 && rollDesireAcceptedThisRound;
+        if (chestGaveUpThisRound) {
+            return false;
+        }
+        if (chestRollDecisionPending) {
+            chestRollDecisionPending = false;
+            final int chance = Math.max(0, Math.min(100, chestDesire * 2));
+            if (chance <= 0 || (chance < 100
+                    && java.util.concurrent.ThreadLocalRandom.current().nextInt(100) >= chance)) {
+                chestGaveUpThisRound = true;
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Marks that a normal-price chest roll was just executed so the next roll re-evaluates probability. */
+    public void markChestRollAttempted() {
+        this.chestRollDecisionPending = true;
     }
 
     public boolean markChestRevealScored(final String revealKey) {
