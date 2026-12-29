@@ -4250,12 +4250,47 @@ public final class CompanionBrain {
         updateChestDesireOnReveal(handle, bot, gp, chest.id(), chestState.label());
         final int targetSlot = CompanionLuckyChestHelper.resolveClaimTargetSlot(
                 actions, bot, gp, view, chestState.label(), handle.isSupportHealer());
-        if (targetSlot < 0) {
-            return false;
-        }
         final boolean spreeNow = view.session() != null
                 && view.session().isPowerUpActive(PowerUpType.SHOPPING_SPREE, now);
         final Location stand = luckyChestStandLocation(bot.getWorld(), chest);
+        if (targetSlot < 0) {
+            // Unwanted reward (Flamethrower / Puncher / duplicate): if Lucky Chest Shift-Discard is
+            // enabled (Enhanced / Enhanced+ default, or manually toggled), Shift+Right-Click to
+            // destroy it immediately instead of wasting 10s waiting for expiry!
+            final io.github.zombiesaa.core.session.GameplayOption discardOpt =
+                    io.github.zombiesaa.core.session.GameplayOption.byId("lucky_chest_sneak_discard");
+            final boolean canSneakDiscard = discardOpt != null
+                    && view.session() != null
+                    && view.session().getGameplayOptions().isEnabled(discardOpt);
+            if (!canSneakDiscard) {
+                return false;
+            }
+            if (bot.getLocation().distance(stand) > 2.8) {
+                if (spreeNow) {
+                    navigator.clearAimLock(bot);
+                    navigator.moveTowardSprintJump(bot, stand, 0.8, movementSpeed(handle.tier()), 0);
+                } else {
+                    navigator.moveToward(bot, stand, 0.8, movementSpeed(handle.tier()), 0);
+                }
+                handle.setLastAction("go discard chest");
+                return true;
+            }
+            setBotSneaking(bot, true);
+            try {
+                swingAndFace(bot, luckyChestCenter(bot.getWorld(), chest));
+                actions.useComponent(bot, chest.id());
+            } finally {
+                setBotSneaking(bot, false);
+            }
+            ServerPlayerInput.syncEquipment(bot);
+            navigator.brake(bot);
+            if (!spreeNow) {
+                releaseChestApproachReservation(chest.id(), bot.getUniqueId());
+            }
+            handle.setNextShopAtMillis(now + (spreeNow ? 300L : 800L));
+            handle.setLastAction("discard chest reward");
+            return true;
+        }
         if (bot.getLocation().distance(stand) > 2.8) {
             if (spreeNow) {
                 navigator.clearAimLock(bot);
