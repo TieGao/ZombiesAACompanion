@@ -84,6 +84,8 @@ public final class CompanionHandle {
     private Location traineeRoamGoal;
     private String traineeWatchedWindowId;
     private long traineeWatchedWindowUntilMillis;
+    private long midLastMimickedZapperEventAtMillis;
+    private long midPendingZapperRollAtMillis;
 
     public record RememberedPowerUp(UUID entityId, Location location, Material material,
                                     long firstSeenAtMillis) {
@@ -667,6 +669,22 @@ public final class CompanionHandle {
     public void clearTraineeWatchedWindow() {
         this.traineeWatchedWindowId = null;
         this.traineeWatchedWindowUntilMillis = 0L;
+    }
+
+    public long midLastMimickedZapperEventAtMillis() {
+        return midLastMimickedZapperEventAtMillis;
+    }
+
+    public void setMidLastMimickedZapperEventAtMillis(final long value) {
+        this.midLastMimickedZapperEventAtMillis = value;
+    }
+
+    public long midPendingZapperRollAtMillis() {
+        return midPendingZapperRollAtMillis;
+    }
+
+    public void setMidPendingZapperRollAtMillis(final long value) {
+        this.midPendingZapperRollAtMillis = value;
     }
 
     public boolean updateStage(final String newStage, final long now) {

@@ -234,15 +234,18 @@ public final class CompanionBrain {
     private final Map<UUID, Integer> giantPreAimAssignments = new HashMap<>();
     private final Map<UUID, UUID> activeReviversByTarget = new HashMap<>();
     private final Map<UUID, BotReservation> handsFreeRevivesByTarget = new HashMap<>();
-    // Trainee (LOW) imitation tracking: observe nearby players / bots buying armor, shotgun, chest, or repairing windows
+    // Trainee (LOW) & Skilled (MID) imitation tracking: observe purchases, chest rolls, Zapper pulls, and window repairs
     private final Map<UUID, Integer> observedArmorOrderByPlayer = new HashMap<>();
     private final Set<UUID> observedShotgunOwners = new HashSet<>();
+    private final Set<UUID> observedZapperOwners = new HashSet<>();
     private long recentArmorPurchaseAtMillis;
     private UUID recentArmorBuyerUuid;
     private long recentShotgunPurchaseAtMillis;
     private UUID recentShotgunBuyerUuid;
     private long recentChestOpenAtMillis;
     private UUID recentChestOpenerUuid;
+    private long recentZapperPullAtMillis;
+    private UUID recentZapperPullerUuid;
     private long recentWindowRepairAtMillis;
     private String recentWindowRepairId;
     private UUID recentWindowRepairerUuid;
@@ -467,12 +470,15 @@ public final class CompanionBrain {
         handsFreeRevivesByTarget.clear();
         observedArmorOrderByPlayer.clear();
         observedShotgunOwners.clear();
+        observedZapperOwners.clear();
         recentArmorPurchaseAtMillis = 0L;
         recentArmorBuyerUuid = null;
         recentShotgunPurchaseAtMillis = 0L;
         recentShotgunBuyerUuid = null;
         recentChestOpenAtMillis = 0L;
         recentChestOpenerUuid = null;
+        recentZapperPullAtMillis = 0L;
+        recentZapperPullerUuid = null;
         recentWindowRepairAtMillis = 0L;
         recentWindowRepairId = null;
         recentWindowRepairerUuid = null;
@@ -559,6 +565,13 @@ public final class CompanionBrain {
             if (chestState.state() == ChestVisualState.ROLLING) {
                 recentChestOpenAtMillis = now;
                 recentChestOpenerUuid = chestState.ownerUuid();
+            } else if (chestState.state() == ChestVisualState.READY_TO_CLAIM
+                    && chestState.label() != null
+                    && (chestState.label().contains("电击枪") || chestState.label().contains("zapper"))) {
+                if (now - recentZapperPullAtMillis > 12_000L) {
+                    recentZapperPullAtMillis = now;
+                    recentZapperPullerUuid = chestState.ownerUuid();
+                }
             }
         }
         observeSquadPurchasesForTraineeMimic(view, now);
@@ -1081,8 +1094,10 @@ public final class CompanionBrain {
         // 2b. Pending Lucky Chest reward claim (ONLY for the exact owner who rolled this chest!
         //     NEVER abandon our own rolled Zapper even if Spree just ended, NEVER run across
         //     the map for someone else's roll, and NEVER claim garbage like Flamethrower / Puncher!)
-        //     Trainee (LOW) bots that mimic-opened the chest can also claim their own revealed roll.
-        if ((handle.has(CompanionAbility.LUCKY_CHEST) || handle.tier() == CompanionTier.LOW) && coasterOpenNow) {
+        //     Trainee (LOW) and Skilled (MID) bots that mimic-opened the chest can also claim their own revealed roll.
+        if ((handle.has(CompanionAbility.LUCKY_CHEST)
+                || handle.tier() == CompanionTier.LOW
+                || handle.tier() == CompanionTier.MID) && coasterOpenNow) {
             if (tryHandlePendingLuckyChest(handle, bot, gp, view, now, visibleTarget, holdFire)) {
                 announceStage(handle, bot, gp, view, now, "领取幸运箱奖励");
                 return;
@@ -1168,6 +1183,13 @@ public final class CompanionBrain {
         // 6. Strict sequential AiPlan Economy Progression (hard stage gates prevent stage fighting)
         if (tryAiPlanEconomy(handle, bot, gp, view, now, visibleTarget, shoppingSpree,
                 isDoorFundCarrier, yieldingForDoorFund)) {
+            return;
+        }
+        // 6-mid. Skilled (MID) casual player economy: buys Iron Set -> Extra Health -> Quick Revive ->
+        //        Quick Fire, upgrades Zapper first (knows Zapper is #1) or a random gun casually, and
+        //        mimics rolling the Lucky Chest shortly after seeing someone else pull a Zapper!
+        if (handle.tier() == CompanionTier.MID
+                && trySkilledCasualEconomy(handle, bot, gp, view, now, visibleTarget, shoppingSpree)) {
             return;
         }
         // 6-low. Trainee (LOW) imitation behavior: mimics nearby players/bots buying armor, shotgun,
@@ -4687,6 +4709,12 @@ public final class CompanionBrain {
                         recentShotgunBuyerUuid = uid;
                     }
                 }
+                if (ownsFamily(online, WeaponFamily.ZAPPER)) {
+                    if (observedZapperOwners.add(uid) && view.round() >= 1) {
+                        recentZapperPullAtMillis = now;
+                        recentZapperPullerUuid = uid;
+                    }
+                }
                 // Observe someone crouching right next to a broken window (repairing it)
                 if (online.isSneaking() && view.map() != null && view.session() != null) {
                     for (final WindowDefinition w : view.map().windows()) {
@@ -4917,6 +4945,172 @@ public final class CompanionBrain {
             pool.add(new Location(w, 18.5, 71.0, 6.5));
         }
         return pool.get(ThreadLocalRandom.current().nextInt(pool.size()));
+    }
+
+    /**
+     * Skilled (MID) casual-player economy (no WR saving/funneling):
+     * <ul>
+     *   <li>Buys Shotgun casually at 500G; buys Iron Set first, then casually upgrades Diamond pieces later.</li>
+     *   <li>Perks (once Bumper Cars opens): Extra Health (1..3) -> Quick Revive -> Quick Fire -> Extra Health 4+.</li>
+     *   <li>Upgrades (once Ferris opens): knows Zapper is #1 and upgrades it first; otherwise upgrades a random gun!</li>
+     *   <li>Lucky Chest: if another player/bot pulls a Zapper, waits 3-8s and then goes to roll the chest once
+     *       (respecting chest approach reservations).</li>
+     * </ul>
+     */
+    private boolean trySkilledCasualEconomy(final CompanionHandle handle, final Player bot,
+                                            final GamePlayer gp, final GameView view,
+                                            final long now, final LivingEntity threat,
+                                            final boolean shoppingSpree) {
+        if (gp == null || hasAnyThreatWithinEdge(bot, view, 3.2)) {
+            return false;
+        }
+        final boolean onCooldown = now < handle.nextShopAtMillis();
+        final Location perkStand = new Location(bot.getWorld(), 15.5, 71.0, -6.5);
+        final boolean waitingAtPerk = onCooldown && bot.getLocation().distanceSquared(perkStand) <= 3.5 * 3.5;
+        if (onCooldown && !waitingAtPerk) {
+            return false;
+        }
+        final long gold = gp.getGold();
+        final boolean coasterOpen = isDoorOpen(view, DOOR_ROLLER_COASTER);
+        final boolean ferrisOpen = isDoorOpen(view, DOOR_FERRIS_WHEEL);
+        final boolean bumperOpen = isDoorOpen(view, DOOR_BUMPER_CARS);
+
+        // 1. Mimic Lucky Chest roll once after seeing someone else pull a Zapper (delayed 3-8s)
+        if (coasterOpen && !ownsFamily(bot, WeaponFamily.ZAPPER)
+                && recentZapperPullAtMillis > 0L
+                && recentZapperPullAtMillis != handle.midLastMimickedZapperEventAtMillis()
+                && !bot.getUniqueId().equals(recentZapperPullerUuid)) {
+            if (handle.midPendingZapperRollAtMillis() == 0L) {
+                // Schedule a casual 3-8s delay before wandering over to try its luck
+                handle.setMidPendingZapperRollAtMillis(now + 3_000L + ThreadLocalRandom.current().nextLong(5_000L));
+            }
+            if (now >= handle.midPendingZapperRollAtMillis()) {
+                final long chestCost = view.session() == null
+                        ? (shoppingSpree ? 100L : 1_000L)
+                        : view.session().getLuckyChestCost(1_000L, now);
+                final ComponentDefinition chest = findComponent(view, ComponentType.LUCKY_CHEST,
+                        DEFAULT_LUCKY_CHEST_ID);
+                if (chest != null && gold >= chestCost) {
+                    final ChestState state = inspectLuckyChest(bot.getWorld(), view, chest, now);
+                    final Location stand = luckyChestStandLocation(bot.getWorld(), chest);
+                    if (state.state() == ChestVisualState.IDLE
+                            && tryReserveChestApproach(chest.id(), bot,
+                            bot.getLocation().distanceSquared(stand), now)) {
+                        if (bot.getLocation().distance(stand) > 2.8) {
+                            navigator.moveToward(bot, stand, 0.8, movementSpeed(handle, now), 0,
+                                    handle.randomSprintJumpActive(now), CompanionNavigator.NavPriority.OBJECTIVE);
+                            handle.setLastAction("mid mimic zapper chest");
+                            return true;
+                        }
+                        tryOpenLuckyChest(handle, bot, gp, chest, now, shoppingSpree, "mid mimic roll");
+                        handle.setMidLastMimickedZapperEventAtMillis(recentZapperPullAtMillis);
+                        handle.setMidPendingZapperRollAtMillis(0L);
+                        return true;
+                    }
+                } else if (now - handle.midPendingZapperRollAtMillis() > 20_000L) {
+                    // Couldn't afford or chest stayed busy too long -> forget this mimic urge
+                    handle.setMidLastMimickedZapperEventAtMillis(recentZapperPullAtMillis);
+                    handle.setMidPendingZapperRollAtMillis(0L);
+                }
+            }
+        }
+
+        // 2. Casual early Shotgun (500G — doesn't save for R5 1500G WR timing!)
+        if (!ownsFamily(bot, WeaponFamily.SHOTGUN) && !ownsAnyChestWeapon(bot) && gold >= 500L) {
+            ComponentDefinition shotgun = findComponent(view, ComponentType.WEAPON_SHOP,
+                    "real_shotgun_shop_parkentrance");
+            if (shotgun == null) {
+                shotgun = nearestComponent(bot, view, ComponentType.WEAPON_SHOP, "shotgun");
+            }
+            if (shotgun != null) {
+                return approachStandAndUse(handle, bot, view,
+                        new Location(bot.getWorld(), 4.5, 71.0, -3.5),
+                        shotgun, "mid buy shotgun", now);
+            }
+        }
+
+        // 3. Buy Iron Set first (Leather -> Gold -> Iron Set)
+        final ArmorTier currentArmor = gp.getArmorTier();
+        final ArmorTier nextArmor = ArmorTier.next(currentArmor);
+        if (nextArmor != null && nextArmor.getOrder() <= ArmorTier.IRON_SET.getOrder()
+                && gold >= nextArmor.getCost()) {
+            final ComponentDefinition armorShop = findComponent(view, ComponentType.ARMOR_SHOP,
+                    "real_armor_shop_parkentrance");
+            if (armorShop != null) {
+                return approachStandAndUse(handle, bot, view,
+                        new Location(bot.getWorld(), 5.5, 71.0, 26.5),
+                        armorShop, "mid buy " + nextArmor.getId(), now);
+            }
+        }
+
+        // 4. Casual Perks once Bumper Cars is open: Extra Health (1..3) -> Quick Revive -> Quick Fire
+        if (bumperOpen) {
+            final int ehTier = gp.getPerkTier(PerkType.EXTRA_HEALTH);
+            final boolean hasFreeSlot = gp.getPerks().size() < GamePlayer.MAX_PERKS;
+            PerkType wantedPerk = null;
+            long perkCost = Long.MAX_VALUE;
+            if (ehTier < 3 && (ehTier > 0 || hasFreeSlot)) {
+                wantedPerk = PerkType.EXTRA_HEALTH;
+                perkCost = extraHealthNextCost(ehTier);
+            } else if (!gp.hasPerk(PerkType.QUICK_REVIVE) && hasFreeSlot) {
+                wantedPerk = PerkType.QUICK_REVIVE;
+                perkCost = PerkType.QUICK_REVIVE.getBaseCost();
+            } else if (!gp.hasPerk(PerkType.QUICK_FIRE) && hasFreeSlot) {
+                wantedPerk = PerkType.QUICK_FIRE;
+                perkCost = PerkType.QUICK_FIRE.getBaseCost();
+            }
+            if (wantedPerk != null && gold >= perkCost) {
+                final ComponentDefinition vending = findComponent(view,
+                        ComponentType.PERK_VENDING, "real_perk_vending_bumper");
+                if (vending != null) {
+                    return approachAndBuyPerk(handle, bot, gp, view, vending, wantedPerk, null, now);
+                }
+            }
+        }
+
+        // 5. Casual Ultimate Machine upgrades once Ferris Wheel is open:
+        //    Always knows Zapper is #1 -> upgrades Zapper first; otherwise picks a random unmaxed gun!
+        if (ferrisOpen && gold >= 1_500L) {
+            int upgradeSlot = findUnmaxedFamilySlot(bot, WeaponFamily.ZAPPER);
+            if (upgradeSlot < 0) {
+                final List<Integer> unmaxed = new java.util.ArrayList<>(3);
+                for (int slot = 1; slot <= 3; slot++) {
+                    final WeaponType w = actions.weaponOf(bot.getInventory().getItem(slot));
+                    if (w != null && w.isFirearm() && !w.isMaxUpgrade()
+                            && w.getFamily() != WeaponFamily.FLAMETHROWER
+                            && w.getFamily() != WeaponFamily.PUNCHER) {
+                        unmaxed.add(slot);
+                    }
+                }
+                if (!unmaxed.isEmpty()) {
+                    // Deterministic per-round casual pick so it doesn't flip slots mid-walk
+                    final int pick = Math.floorMod(bot.getUniqueId().hashCode() ^ view.round(), unmaxed.size());
+                    upgradeSlot = unmaxed.get(pick);
+                }
+            }
+            if (upgradeSlot >= 0) {
+                final ComponentDefinition ult = findComponent(view,
+                        ComponentType.ULTIMATE_MACHINE, "real_ultimate_ferris");
+                if (ult != null) {
+                    return approachStandAndUse(handle, bot, view,
+                            new Location(bot.getWorld(), 21.5, 71.0, 30.5),
+                            ult, "mid casual upgrade", now, upgradeSlot);
+                }
+            }
+        }
+
+        // 6. Later on, casually buy Diamond Armor pieces when rolling in extra gold
+        if (nextArmor != null && nextArmor.getOrder() > ArmorTier.IRON_SET.getOrder()
+                && gold >= nextArmor.getCost()) {
+            final ComponentDefinition armorShop = findComponent(view, ComponentType.ARMOR_SHOP,
+                    "real_armor_shop_parkentrance");
+            if (armorShop != null) {
+                return approachStandAndUse(handle, bot, view,
+                        new Location(bot.getWorld(), 5.5, 71.0, 26.5),
+                        armorShop, "mid buy " + nextArmor.getId(), now);
+            }
+        }
+        return false;
     }
 
     /**
