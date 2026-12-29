@@ -534,6 +534,7 @@ public final class CompanionBrain {
             allRemainingSpawnedSinceMillis = 0L;
             sawLiveZombieInTrackedRound = false;
             giantPreAimAssignments.clear();
+            announceGrandmasterSpecialRound(view, handles, curRound);
         }
         final int remaining = view.remainingZombies();
         final int liveCount = view.liveZombies().size();
@@ -4478,12 +4479,14 @@ public final class CompanionBrain {
                 && view.session().isPowerUpActive(PowerUpType.SHOPPING_SPREE, now);
         final Location stand = luckyChestStandLocation(bot.getWorld(), chest);
         if (targetSlot < 0) {
-            // Unwanted reward (Flamethrower / Puncher / duplicate): if Lucky Chest Shift-Discard is
-            // enabled (Enhanced / Enhanced+ default, or manually toggled), Shift+Right-Click to
-            // destroy it immediately instead of wasting 10s waiting for expiry!
+            // Unwanted reward (Flamethrower / Puncher / unneeded Heal):
+            // ONLY Shift+Right-Click discard during Shopping Spree (when standing beside the chest
+            // rapid-rolling). Outside Shopping Spree, simply ignore unwanted rolls and let them
+            // expire naturally instead of wasting time running back to discard!
             final io.github.zombiesaa.core.session.GameplayOption discardOpt =
                     io.github.zombiesaa.core.session.GameplayOption.byId("lucky_chest_sneak_discard");
-            final boolean canSneakDiscard = discardOpt != null
+            final boolean canSneakDiscard = spreeNow
+                    && discardOpt != null
                     && view.session() != null
                     && view.session().getGameplayOptions().isEnabled(discardOpt);
             if (!canSneakDiscard) {
@@ -6165,6 +6168,115 @@ public final class CompanionBrain {
 
     private int findWeaponSlot(final Player bot, final WeaponType wanted) {
         return CompanionWeaponInventory.findWeaponSlot(actions, bot, wanted);
+    }
+
+    /**
+     * At the start of special Alien Arcadium rounds (Eco Grow / Mega Eco / Old One o1 / World Ender),
+     * randomly picks one online Grandmaster (EXTREME) bot to send an authentic English callout
+     * visible only to real human players in the current match.
+     */
+    private void announceGrandmasterSpecialRound(final GameView view,
+                                                 final Collection<CompanionHandle> handles,
+                                                 final int round) {
+        if (view == null || handles == null || handles.isEmpty() || round <= 0) {
+            return;
+        }
+        if (view.mapId() != null && !"aa".equalsIgnoreCase(view.mapId())) {
+            return;
+        }
+        final String callout = pickSpecialRoundCallout(view, round);
+        if (callout == null) {
+            return;
+        }
+        final List<CompanionHandle> grandmasters = new java.util.ArrayList<>();
+        final Set<UUID> companionUuids = new HashSet<>();
+        for (final CompanionHandle h : handles) {
+            companionUuids.add(h.uuid());
+            if (h.tier() == CompanionTier.EXTREME) {
+                final Player p = Bukkit.getPlayer(h.uuid());
+                if (p != null && p.isOnline()) {
+                    grandmasters.add(h);
+                }
+            }
+        }
+        if (grandmasters.isEmpty()) {
+            return;
+        }
+        final CompanionHandle speaker = grandmasters.get(
+                ThreadLocalRandom.current().nextInt(grandmasters.size()));
+        for (final Player viewer : view.onlinePlayers()) {
+            if (viewer == null || !viewer.isOnline() || companionUuids.contains(viewer.getUniqueId())) {
+                continue;
+            }
+            final boolean zh = io.github.zombiesaa.i18n.TextLang.isChinese(
+                    io.github.zombiesaa.i18n.LocalizedText.lang(viewer));
+            final Component chatLine = Component.text("<", NamedTextColor.GRAY)
+                    .append(speaker.tier().prefixComponent(zh))
+                    .append(Component.text(speaker.name(), NamedTextColor.WHITE))
+                    .append(Component.text("> ", NamedTextColor.GRAY))
+                    .append(Component.text(callout, NamedTextColor.WHITE));
+            viewer.sendMessage(chatLine);
+        }
+    }
+
+    private String pickSpecialRoundCallout(final GameView view, final int round) {
+        final ThreadLocalRandom rng = ThreadLocalRandom.current();
+        if (isWorldEnderRound(view, round)) {
+            final String[] lines = {"world ender, focus head", "we round, full dps", "we, aim head"};
+            return lines[rng.nextInt(lines.length)];
+        }
+        final boolean isGrowEco = round == 18 || round == 23 || round == 26
+                || round == 29 || round == 31 || round == 33 || round == 34
+                || round == 39 || round == 43 || round == 47 || round == 52;
+        final boolean isMegaBlob = round == 25 || round == 56;
+        final boolean isMegaMagma = round == 35 || round == 57;
+        final boolean isO1 = (round >= 40 && round <= 60
+                && (round == 40 || round == 45 || round == 46 || round == 47 || round == 48
+                || round == 50 || round == 54 || round == 55 || round == 58 || round == 59 || round == 60))
+                || (round >= 61 && round <= 100
+                && (round % 10 == 4 || round % 10 == 8 || round % 10 == 9 || round % 10 == 0));
+
+        if (isMegaBlob) {
+            final String[] lines = {"mega blob eco, no rod", "mega blob, farm gold"};
+            return lines[rng.nextInt(lines.length)];
+        }
+        if (isMegaMagma) {
+            final String[] lines = {"mega magma eco, no rod", "mega magma, farm gold"};
+            return lines[rng.nextInt(lines.length)];
+        }
+        if (isGrowEco && isO1) {
+            // Round 47 is both a Grow Eco round and an o1 round
+            final String[] lines = {"eco + o1, let blobs grow", "r47 eco & o1"};
+            return lines[rng.nextInt(lines.length)];
+        }
+        if (isGrowEco) {
+            final String[] lines = round >= 40
+                    ? new String[]{"eco, hold fire on small blobs", "eco round, let blobs grow", "eco + booth"}
+                    : new String[]{"eco", "eco round, let blobs grow", "grow blobs, no rod", "eco, don't shoot small blobs"};
+            return lines[rng.nextInt(lines.length)];
+        }
+        if (isO1) {
+            if (round == 40) {
+                return "first o1 + 4 giants, booth";
+            }
+            if (round == 54) {
+                return "2 o1s + rainbow giant";
+            }
+            if (round == 59) {
+                final String[] lines = {"13 o1s, hold booth", "pure o1 round, block"};
+                return lines[rng.nextInt(lines.length)];
+            }
+            if (round == 60) {
+                return "10 o1s + mini blasters, booth";
+            }
+            if (isDaBombRound(round)) {
+                final String[] lines = {"o1 + da bomb, mid booth", "o1 + bomb round"};
+                return lines[rng.nextInt(lines.length)];
+            }
+            final String[] lines = {"o1", "o1 round, watch axe", "o1 incoming, block"};
+            return lines[rng.nextInt(lines.length)];
+        }
+        return null;
     }
 
     /** Broadcasts a concise stage-change message to session players (OFF by default; toggle via /zc toggle). */
