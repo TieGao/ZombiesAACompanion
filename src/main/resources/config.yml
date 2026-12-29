@@ -22,16 +22,17 @@ companion:
   # placeholder for a future main-plugin rule and currently does not relax it.
   count-toward-difficulty: true
   allow-solo-normal: false
+  show-tier-prefix: true
   slots:
     - enabled: true
-      name: AICompanion
+      name: Alpha
       tier: EXTREME
       abilities: {}
     - enabled: false
-      name: AICompanion2
-      tier: EXTREME
+      name: Challenger
+      tier: MID
       abilities: {}
     - enabled: false
-      name: AICompanion3
-      tier: EXTREME
+      name: Rookie
+      tier: LOW
       abilities: {}

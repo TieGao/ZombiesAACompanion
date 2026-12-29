@@ -126,18 +126,27 @@ public final class CompanionNavigator {
     private Set<Long> closedDoorBlocks = Set.of();
     private List<Player> activeCompanions = List.of();
     private List<DangerZone> dangerZones = List.of();
+    private Set<UUID> ignoreDangerZoneBots = Set.of();
 
     public void updateFrameContext(final Set<Long> closedDoorBlocks,
                                    final List<Player> activeCompanions) {
-        updateFrameContext(closedDoorBlocks, activeCompanions, List.of());
+        updateFrameContext(closedDoorBlocks, activeCompanions, List.of(), Set.of());
     }
 
     public void updateFrameContext(final Set<Long> closedDoorBlocks,
                                    final List<Player> activeCompanions,
                                    final List<DangerZone> dangerZones) {
+        updateFrameContext(closedDoorBlocks, activeCompanions, dangerZones, Set.of());
+    }
+
+    public void updateFrameContext(final Set<Long> closedDoorBlocks,
+                                   final List<Player> activeCompanions,
+                                   final List<DangerZone> dangerZones,
+                                   final Set<UUID> ignoreDangerZoneBots) {
         this.closedDoorBlocks = closedDoorBlocks == null ? Set.of() : closedDoorBlocks;
         this.activeCompanions = activeCompanions == null ? List.of() : activeCompanions;
         this.dangerZones = dangerZones == null ? List.of() : dangerZones;
+        this.ignoreDangerZoneBots = ignoreDangerZoneBots == null ? Set.of() : ignoreDangerZoneBots;
     }
 
     /** Returns true if walls/doors block at least half of compass escape directions (wall-pinned or cornered). */
@@ -320,6 +329,13 @@ public final class CompanionNavigator {
                 priority == null ? NavPriority.COMBAT : priority);
     }
 
+    public void moveToward(final Player player, final Location target, final double stopDistance,
+                           final double speed, final int goalRange, final boolean allowSprintJump,
+                           final NavPriority priority) {
+        moveToward(player, target, stopDistance, speed, goalRange, false, allowSprintJump,
+                priority == null ? NavPriority.COMBAT : priority);
+    }
+
     /** Forward sprint-jump pathing (rest refill / breakout): respects DangerZones, allows forward sprint-jumping. */
     public void moveTowardSprintJump(final Player player, final Location target, final double stopDistance,
                                      final double speed, final int goalRange) {
@@ -436,6 +452,13 @@ public final class CompanionNavigator {
     public boolean dodge(final Player player, final List<LivingEntity> threats,
                          final double preferredDistance, final double speed,
                          final long cooldownMillis, final ThreatClassifier classifier) {
+        return dodge(player, threats, preferredDistance, speed, cooldownMillis, classifier, true);
+    }
+
+    public boolean dodge(final Player player, final List<LivingEntity> threats,
+                         final double preferredDistance, final double speed,
+                         final long cooldownMillis, final ThreatClassifier classifier,
+                         final boolean allowSprintJumpBreakout) {
         final boolean hasZoneDanger = !dangerZones.isEmpty();
         if (player == null || ((threats == null || threats.isEmpty()) && !hasZoneDanger)) {
             return false;
@@ -614,9 +637,12 @@ public final class CompanionNavigator {
                 if (escapeTarget != null) {
                     lastMoveAngles.put(id, bestBreakAngle);
                     dodges.put(id, new DodgeState(escapeTarget.clone(), now + 850L));
-                    // Clear aim lock so the bot immediately faces the escape flank and sprint-jumps out!
+                    // Clear aim lock so the bot immediately faces the escape flank and breaks out!
                     clearAimLock(player);
-                    if (deepOpenDirs <= 6 || nearest <= 2.4) {
+                    if (!allowSprintJumpBreakout) {
+                        moveToward(player, escapeTarget, 1.0, Math.min(0.2806, speed), 1,
+                                false, false, NavPriority.DODGE);
+                    } else if (deepOpenDirs <= 6 || nearest <= 2.4) {
                         moveTowardUrgent(player, escapeTarget, 1.0, Math.min(0.285, speed * 1.08), 1);
                     } else {
                         moveTowardSprintJump(player, escapeTarget, 1.0, Math.min(0.285, speed * 1.06), 1);
@@ -1184,16 +1210,23 @@ public final class CompanionNavigator {
         }
         final double ux = dx / len;
         final double uz = dz / len;
-        // Perpendicular unit vector to check both left/right shoulders (0.26 margin prevents false rejections along curbs/slabs)
-        final double px = -uz * 0.26;
-        final double pz = ux * 0.26;
+        // Perpendicular unit vector with 0.40 shoulder margin (> 0.30 player half-width) so string-pulling
+        // NEVER clips protruding half=top stair counters (e.g. Rifle shelf at (-14, 71, 11..13))!
+        final double px = -uz * 0.40;
+        final double pz = ux * 0.40;
         final int y = a.y();
-        for (double d = 0.45; d < len; d += 0.45) {
+        for (double d = 0.30; d < len; d += 0.30) {
             final double sx = ax + ux * d;
             final double sz = az + uz * d;
-            if (!CompanionPathfinder.canStandAt(world, (int) Math.floor(sx), y, (int) Math.floor(sz), closedDoorBlocks)
+            final int cx = (int) Math.floor(sx);
+            final int cz = (int) Math.floor(sz);
+            if (!CompanionPathfinder.canStandAt(world, cx, y, cz, closedDoorBlocks)
                     || !CompanionPathfinder.canStandAt(world, (int) Math.floor(sx + px), y, (int) Math.floor(sz + pz), closedDoorBlocks)
                     || !CompanionPathfinder.canStandAt(world, (int) Math.floor(sx - px), y, (int) Math.floor(sz - pz), closedDoorBlocks)) {
+                return false;
+            }
+            // Never string-pull a clean A* detour back into hugging a half=top stair overhang
+            if (CompanionPathfinder.isAdjacentToOverhangingLip(world, cx, y, cz)) {
                 return false;
             }
             if (!urgent && !dangerZones.isEmpty()) {
@@ -1260,8 +1293,9 @@ public final class CompanionNavigator {
                 reserved.merge(key, 1, Integer::sum);
             }
         }
+        final boolean ignoreDanger = ignoreDangerZoneBots.contains(selfId);
         return new PathContext(closedDoorBlocks, allies, reserved,
-                urgent ? List.of() : dangerZones, goalRange, true);
+                (urgent || ignoreDanger) ? List.of() : dangerZones, goalRange, true);
     }
 
     private boolean isUpcomingPathInDanger(final PathState state) {
@@ -1287,7 +1321,7 @@ public final class CompanionNavigator {
     }
 
     private Vector computeDangerZonePush(final Player self) {
-        if (dangerZones.isEmpty()) {
+        if (dangerZones.isEmpty() || (self != null && ignoreDangerZoneBots.contains(self.getUniqueId()))) {
             return new Vector(0.0, 0.0, 0.0);
         }
         final Location loc = self.getLocation();

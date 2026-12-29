@@ -65,22 +65,20 @@ public final class ServerPlayerInput {
         return COMPANION_SKINS.length;
     }
 
-    // Official Mojang-signed classic wide-arm Steve skin (fallback)
+    // Hardcoded Mojang-signed classic wide-arm Steve skin (no cape; used for all non-Grandmaster tiers)
     private static final String CLASSIC_STEVE_TEXTURE_VALUE =
-            "ewogICJ0aW1lc3RhbXAiIDogMTc5ODM1ODM4OTAzNSwKICAicHJvZmlsZUlkIiA6ICI4NjY3YmE3MWI4NWE0MDA0YWY1NDQ1N2E5NzM0ZWVkNyIs"
-                    + "CiAgInByb2ZpbGVOYW1lIiA6ICJTdGV2ZSIsCiAgInNpZ25hdHVyZVJlcXVpcmVkIiA6IHRydWUsCiAgInRleHR1cmVzIiA6IHsKICAgICJTS0lO"
-                    + "IiA6IHsKICAgICAgInVybCIgOiAiaHR0cDovL3RleHR1cmVzLm1pbmVjcmFmdC5uZXQvdGV4dHVyZS82MGE1YmQwMTZiM2M5YTFiOTI3MmU0OTI5"
-                    + "ZTMwODI3YTY3YmU0ZWJiMjE5MDE3YWRiYmM0YTRkMjJlYmQ1YjEiCiAgICB9LAogICAgIkNBUEUiIDogewogICAgICAidXJsIiA6ICJodHRwOi8v"
-                    + "dGV4dHVyZXMubWluZWNyYWZ0Lm5ldC90ZXh0dXJlLzk1M2NhYzhiNzc5ZmU0MTM4M2U2NzVlZTJiODYwNzFhNzE2NThmMjE4MGY1NmZiY2U4YWEz"
-                    + "MTVlYTcwZTJlZDYiCiAgICB9CiAgfQp9";
+            "ewogICJ0aW1lc3RhbXAiIDogMTY2NjMwMjkxNzkzOCwKICAicHJvZmlsZUlkIiA6ICJjOWRlZTM4MDUzYjg0YzI5YjZlZjA5YjJlMDM5OTc0ZiIs"
+                    + "CiAgInByb2ZpbGVOYW1lIiA6ICJTQVJfRGVjZW1iZXI1IiwKICAic2lnbmF0dXJlUmVxdWlyZWQiIDogdHJ1ZSwKICAidGV4dHVyZXMiIDogewog"
+                    + "ICAgIlNLSU4iIDogewogICAgICAidXJsIiA6ICJodHRwOi8vdGV4dHVyZXMubWluZWNyYWZ0Lm5ldC90ZXh0dXJlLzMxZjQ3N2ViMWE3YmVlZTYz"
+                    + "MWMyY2E2NGQwNmY4ZjY4ZmE5M2EzMzg2ZDA0NDUyYWIyN2Y0M2FjZGYxYjYwY2IiCiAgICB9CiAgfQp9";
     private static final String CLASSIC_STEVE_TEXTURE_SIGNATURE =
-            "QizdndRwwRPp73DG+Nxt8e77OcR++f+vQ326Pw6SZzOg9kQQDDN8N5eLrbV+7Gre7FnlOYu2FjtqwhHuczYrUDB8qQpK2vqZnDKzQZ9DoLHPjdNOQ"
-                    + "wxcttsVvK862g3+BxUdGmloqJudGuyTzXOv3IrFSN9LourDpnyDwWMKXy8biPMuhNe+MOQ/rJT9GZuDinIf80yI/UHa3HDHb6ZZXh8iyXvJB7lEY"
-                    + "LXtMT2K8iKkBINfNSg6NJrq3HihZ1wtuxuJrxulcmg+FwmuLtzrs69xgSGwrT+YBQD0Ar6T6h97uc1hpC9zeYuwzIAaPdIixyWN7i7o9swed2OZL"
-                    + "sJ22Uvo6XqTXFFjhprzOiKR8hkBE9NjUDHhzuMAStrrgVUnRoVfYB7riba2hTgOQDcweEgnPCxuJkvGjksmlQA3bWtUUoE5O2YIncw7RMqwjsJMA"
-                    + "8FG4m+ZJXiFpfDS5BYaXYDBySoKyk6NzQ5ZDeSNInbgkfsCRO8PlxE04zwLCTt2VcPbr4ook2dryp7X5kaKzV5w60waYY6yf+/xSE4/1ETewslTY"
-                    + "rDj1hTNTXLX40N60DzOnE8A0RX85ppRlXhCdfsmENrw47gBso0v8zu3pM7fFJ/T/62ew7GOQH3hrLraNcUo7OfZ7amwAHMUWoJ+Y3Bd8jQmr0baux"
-                    + "C4D8fm+yA=";
+            "tTCtASRIyuzlNUgSoXgUr6arxABhCR4EQ9+eHaUoO8bADljmUFoQfb6oba8zqe2gIa2mnu5KQaOPQCxcTDjgNv9aIL2smINKxy/60VE4Mgnrh5nt"
+                    + "H+mGuDi00V3Bk2CsObFZXz1vgk2UxdQUQ41eVQYm2xBrXFEbXMSoTafWGv0FMTPFpGxGRdduTe3QTEie3GcfAMHCn/9xMMmUxZZ6UVZ+mDe8ARt9"
+                    + "/cmK+GmqT8m3kmrz/vq+i29KV4tWvJqsKIVAXm97jVPH9XxVR3tYlheimQSFNrCU8SzNPum/ZhxNAf5Uw90+/K0eaJE59y8tS7KDV5DHrRrHHXb/"
+                    + "ywGGklSri1YjFm9AEBk6BeH8Y3Ot/e+zfQbF3rOny2DkBAm/v28FooYd25gXB4MjUFNPj3KdveQh7DpRAvnkmBZMqJCO+Z9fdY4Dw+jmqjII88r6m"
+                    + "ukWAODvXed/x8bvv55zzNOAxtqtwBTWHIdqWFr/7pMZF26RY1Tluw+pAWGWaKMHtqlGzyOLGMxMKwXqtLNEpIYw52ETwGKaWh8h34cOoI8dhpjfj"
+                    + "ym4UOihMmazK9LC0EUEHuBlgy5b/Ae71+6UsLNIX8bJwIvN16sP6wpSTNbV6htWoS7/ehvoxdKhI6XEUqWgEoAwmquClPfWiveCV057reoKeVHB9"
+                    + "RdTl0sW+HM=";
 
     private static final Map<UUID, Integer> NO_JUMP_DELAY = new HashMap<>();
 
@@ -115,11 +113,17 @@ public final class ServerPlayerInput {
     private static final Method SET_Y_BODY_ROT = findMethod(ENTITY_CLASS, "setYBodyRot", float.class);
     private static final Method CALC_ANIM = findMethod(LIVING_CLASS, "calculateEntityAnimation", boolean.class);
     private static final Method DETECT_EQUIPMENT = findMethod(LIVING_CLASS, "detectEquipmentUpdates");
+    private static final Method TICK_EFFECTS = findMethod(LIVING_CLASS, "tickEffects");
     private static final Method GET_ABILITIES = findMethod(PLAYER_CLASS, "getAbilities");
-    private static final Field SERVER_PLAYER_LANGUAGE = findField(
-            findClass("net.minecraft.server.level.ServerPlayer"), "language");
-    private static final Field SERVER_PLAYER_ADVENTURE_LOCALE = findField(
-            findClass("net.minecraft.server.level.ServerPlayer"), "adventure$locale");
+    private static final Class<?> SERVER_PLAYER_CLASS = findClass("net.minecraft.server.level.ServerPlayer");
+    private static final Class<?> GAME_PACKET_LISTENER_CLASS = findClass("net.minecraft.server.network.ServerGamePacketListenerImpl");
+    private static final Method IS_CHANGING_DIMENSION = findMethod(SERVER_PLAYER_CLASS, "isChangingDimension");
+    private static final Method HAS_CHANGED_DIMENSION = findMethod(SERVER_PLAYER_CLASS, "hasChangedDimension");
+    private static final Field SERVER_PLAYER_CONNECTION = findField(SERVER_PLAYER_CLASS, "connection");
+    private static final Method HAS_CLIENT_LOADED = findMethod(GAME_PACKET_LISTENER_CLASS, "hasClientLoaded");
+    private static final Method MARK_CLIENT_LOADED = findMethod(GAME_PACKET_LISTENER_CLASS, "markClientLoaded");
+    private static final Field SERVER_PLAYER_LANGUAGE = findField(SERVER_PLAYER_CLASS, "language");
+    private static final Field SERVER_PLAYER_ADVENTURE_LOCALE = findField(SERVER_PLAYER_CLASS, "adventure$locale");
 
     private static final Field HORIZONTAL_COLLISION = findField(ENTITY_CLASS, "horizontalCollision");
     private static final Field VERTICAL_COLLISION = findField(ENTITY_CLASS, "verticalCollision");
@@ -129,6 +133,7 @@ public final class ServerPlayerInput {
 
     private static final Field ABILITY_MAYFLY = findField(findClass("net.minecraft.world.entity.player.Abilities"), "mayfly");
     private static final Field ABILITY_FLYING = findField(findClass("net.minecraft.world.entity.player.Abilities"), "flying");
+    private static final Field ABILITY_INVULNERABLE = findField(findClass("net.minecraft.world.entity.player.Abilities"), "invulnerable");
 
     private static volatile boolean loggedFallback;
 
@@ -167,6 +172,7 @@ public final class ServerPlayerInput {
                 SET_NO_GRAVITY.invoke(handle, false);
             }
             disableFlightAbilities(handle);
+            clearCrossDimensionInvulnerability(handle);
             setFloatField(ZZA, handle, 0.0f);
             setFloatField(XXA, handle, 0.0f);
             setFloatField(YYA, handle, 0.0f);
@@ -362,12 +368,46 @@ public final class ServerPlayerInput {
             if (DETECT_EQUIPMENT != null) {
                 DETECT_EQUIPMENT.invoke(handle);
             }
+            // Advance timed potion effects (e.g. 4s post-revive Speed II) so they expire & clear particles normally!
+            tickTimedPotionEffects(player, handle);
 
             final double movedX = player.getLocation().getX() - beforeX;
             final double movedZ = player.getLocation().getZ() - beforeZ;
             return new PhysicsResult(nowOnGround, horizColl, movedX, movedZ);
         } catch (final ReflectiveOperationException error) {
             return fallbackVelocityStep(player, desiredVx, desiredVz, wantJump, sprinting, bodyYaw, updateRotation);
+        }
+    }
+
+    /**
+     * Advances active timed potion effects on a fake {@code ServerPlayer} so buffs like
+     * the 4s post-revive Speed II expire on schedule and clear their particle effects
+     * instead of lingering forever.
+     */
+    private static void tickTimedPotionEffects(final Player player, final Object handle) {
+        if (player == null || player.getActivePotionEffects().isEmpty()) {
+            return;
+        }
+        if (handle != null && TICK_EFFECTS != null) {
+            try {
+                TICK_EFFECTS.invoke(handle);
+                return;
+            } catch (final ReflectiveOperationException ignored) {
+            }
+        }
+        // Pure Bukkit fallback if NMS tickEffects is unavailable
+        for (final org.bukkit.potion.PotionEffect effect : java.util.List.copyOf(player.getActivePotionEffects())) {
+            if (effect.isInfinite()) {
+                continue;
+            }
+            final int nextDuration = effect.getDuration() - 1;
+            if (nextDuration <= 0) {
+                player.removePotionEffect(effect.getType());
+            } else {
+                player.addPotionEffect(new org.bukkit.potion.PotionEffect(
+                        effect.getType(), nextDuration, effect.getAmplifier(),
+                        effect.isAmbient(), effect.hasParticles(), effect.hasIcon()), true);
+            }
         }
     }
 
@@ -603,6 +643,32 @@ public final class ServerPlayerInput {
         }
         if (ABILITY_FLYING != null && ABILITY_FLYING.getBoolean(abilities)) {
             ABILITY_FLYING.setBoolean(abilities, false);
+        }
+        if (ABILITY_INVULNERABLE != null && ABILITY_INVULNERABLE.getBoolean(abilities)) {
+            ABILITY_INVULNERABLE.setBoolean(abilities, false);
+        }
+    }
+
+    /**
+     * Clears the permanent cross-dimension teleport invulnerability that Paper/NMS sets on
+     * fake {@code ServerPlayer}s when teleported from Mainlobby into an arena world
+     * ({@code isChangingDimension == true} and {@code connection.hasClientLoaded() == false}
+     * because an {@code EmbeddedChannel} bot never sends the client load/teleport ACK packets,
+     * causing {@code ServerPlayer.isInvulnerableTo} to block all zombie damage, /damage, and /kill!).
+     */
+    private static void clearCrossDimensionInvulnerability(final Object handle) {
+        try {
+            if (IS_CHANGING_DIMENSION != null && HAS_CHANGED_DIMENSION != null
+                    && Boolean.TRUE.equals(IS_CHANGING_DIMENSION.invoke(handle))) {
+                HAS_CHANGED_DIMENSION.invoke(handle);
+            }
+            if (SERVER_PLAYER_CONNECTION != null && HAS_CLIENT_LOADED != null && MARK_CLIENT_LOADED != null) {
+                final Object conn = SERVER_PLAYER_CONNECTION.get(handle);
+                if (conn != null && Boolean.FALSE.equals(HAS_CLIENT_LOADED.invoke(conn))) {
+                    MARK_CLIENT_LOADED.invoke(conn);
+                }
+            }
+        } catch (final Throwable ignored) {
         }
     }
 

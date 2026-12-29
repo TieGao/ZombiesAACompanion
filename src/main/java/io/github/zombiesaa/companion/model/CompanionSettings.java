@@ -25,12 +25,13 @@ public final class CompanionSettings {
     private boolean chatCommands = true;
     private boolean countTowardDifficulty = true;
     private boolean allowSoloNormal = false;
+    private boolean showTierPrefix = true;
     private final List<CompanionSlotSettings> slots = new ArrayList<>(MAX_SLOTS);
 
     public CompanionSettings() {
-        slots.add(new CompanionSlotSettings(1, true, "AICompanion", CompanionTier.MID));
-        slots.add(new CompanionSlotSettings(2, false, "AICompanion2", CompanionTier.LOW));
-        slots.add(new CompanionSlotSettings(3, false, "AICompanion3", CompanionTier.LOW));
+        slots.add(new CompanionSlotSettings(1, true, CompanionTier.EXTREME.defaultNameForSlot(1), CompanionTier.EXTREME));
+        slots.add(new CompanionSlotSettings(2, false, CompanionTier.MID.defaultNameForSlot(2), CompanionTier.MID));
+        slots.add(new CompanionSlotSettings(3, false, CompanionTier.LOW.defaultNameForSlot(3), CompanionTier.LOW));
     }
 
     public static CompanionSettings fromConfig(final FileConfiguration config) {
@@ -52,6 +53,7 @@ public final class CompanionSettings {
         settings.countTowardDifficulty = section.getBoolean("count-toward-difficulty",
                 settings.countTowardDifficulty);
         settings.allowSoloNormal = section.getBoolean("allow-solo-normal", settings.allowSoloNormal);
+        settings.showTierPrefix = section.getBoolean("show-tier-prefix", settings.showTierPrefix);
         final List<String> maps = section.getStringList("allowed-maps");
         if (!maps.isEmpty()) {
             settings.allowedMaps.clear();
@@ -68,11 +70,13 @@ public final class CompanionSettings {
                 final CompanionSlotSettings slot = settings.slots.get(i);
                 if (raw instanceof ConfigurationSection slotSection) {
                     slot.setEnabled(slotSection.getBoolean("enabled", slot.enabled()));
-                    slot.setName(slotSection.getString("name", slot.name()));
                     final CompanionTier tier = CompanionTier.byId(slotSection.getString("tier"));
                     if (tier != null) {
                         slot.setTier(tier);
                     }
+                    final String cfgName = slotSection.getString("name", "");
+                    slot.setName(isLegacyDefaultName(cfgName)
+                            ? slot.tier().defaultNameForSlot(slot.slot()) : cfgName);
                     final ConfigurationSection abilities = slotSection.getConfigurationSection("abilities");
                     if (abilities != null) {
                         for (final String key : abilities.getKeys(false)) {
@@ -81,14 +85,14 @@ public final class CompanionSettings {
                     }
                 } else if (raw instanceof Map<?, ?> map) {
                     slot.setEnabled(asBoolean(map.get("enabled"), slot.enabled()));
-                    final Object name = map.get("name");
-                    if (name != null) {
-                        slot.setName(String.valueOf(name));
-                    }
                     final CompanionTier tier = CompanionTier.byId(stringValue(map.get("tier")));
                     if (tier != null) {
                         slot.setTier(tier);
                     }
+                    final Object name = map.get("name");
+                    final String cfgName = name == null ? "" : String.valueOf(name);
+                    slot.setName(isLegacyDefaultName(cfgName)
+                            ? slot.tier().defaultNameForSlot(slot.slot()) : cfgName);
                     final Object abilities = map.get("abilities");
                     if (abilities instanceof Map<?, ?> abilityMap) {
                         for (final Map.Entry<?, ?> entry : abilityMap.entrySet()) {
@@ -100,6 +104,16 @@ public final class CompanionSettings {
             }
         }
         return settings;
+    }
+
+    private static boolean isLegacyDefaultName(final String name) {
+        if (name == null || name.isBlank()) {
+            return true;
+        }
+        final String trimmed = name.trim();
+        return trimmed.equalsIgnoreCase("AICompanion")
+                || trimmed.equalsIgnoreCase("AICompanion2")
+                || trimmed.equalsIgnoreCase("AICompanion3");
     }
 
     private static void applyOverride(final CompanionSlotSettings slot, final String key,
@@ -175,6 +189,14 @@ public final class CompanionSettings {
 
     public boolean allowSoloNormal() {
         return allowSoloNormal;
+    }
+
+    public boolean showTierPrefix() {
+        return showTierPrefix;
+    }
+
+    public void setShowTierPrefix(final boolean showTierPrefix) {
+        this.showTierPrefix = showTierPrefix;
     }
 
     public CompanionSlotSettings slot(final int oneBased) {

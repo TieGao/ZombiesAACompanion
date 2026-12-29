@@ -1218,6 +1218,7 @@ public final class CompanionDebugGui implements Listener {
             meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES, ItemFlag.HIDE_ENCHANTS);
             item.setItemMeta(meta);
         }
+        CompanionMenu.disableTooltipLineWrap(item);
         return item;
     }
 

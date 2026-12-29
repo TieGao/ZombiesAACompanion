@@ -53,6 +53,9 @@ public final class CompanionHandle {
     private boolean economyYielding;
     private long lastYieldShotAtMillis;
     private int chestDesire = 80;
+    private int lastDesireRecoveryRound = -1;
+    private boolean chestGaveUpThisRound;
+    private boolean chestRollDecisionPending = true;
     private String lastScoredChestReveal = "";
     private String stage = "前期发育";
     private String lastAnnouncedStage = "";
@@ -70,6 +73,19 @@ public final class CompanionHandle {
     private Location powerUpJumpAnchor;
     private int powerUpSameSpotJumps;
     private boolean powerUpWasAirborne;
+    private long nextSprintModeRollAtMillis;
+    private boolean randomSprintJumpMode;
+    private boolean randomWalkOnlyMode;
+    private double traineeStrafeAngle = Double.NaN;
+    private long traineeStrafeUntilMillis;
+    private UUID traineeMentorUuid;
+    private long traineeRoamModeUntilMillis;
+    private boolean traineeFollowMentorMode;
+    private Location traineeRoamGoal;
+    private String traineeWatchedWindowId;
+    private long traineeWatchedWindowUntilMillis;
+    private long midLastMimickedZapperEventAtMillis;
+    private long midPendingZapperRollAtMillis;
 
     public record RememberedPowerUp(UUID entityId, Location location, Material material,
                                     long firstSeenAtMillis) {
@@ -443,7 +459,51 @@ public final class CompanionHandle {
     }
 
     public void adjustChestDesire(final int delta) {
-        this.chestDesire = Math.max(0, Math.min(100, this.chestDesire + delta));
+        this.chestDesire = Math.max(-5, Math.min(100, this.chestDesire + delta));
+    }
+
+    /**
+     * Called once per tick with the current round: recovers +10 chest desire on every new
+     * round (up to 100) and resets the per-round give-up flag so the bot can evaluate
+     * {@code min(100, chestDesire * 2)%} before each chest roll attempt.
+     */
+    public void onRoundObserved(final int round) {
+        if (round <= 0 || round == lastDesireRecoveryRound) {
+            return;
+        }
+        if (lastDesireRecoveryRound > 0 && round > lastDesireRecoveryRound) {
+            adjustChestDesire(10);
+        }
+        lastDesireRecoveryRound = round;
+        chestGaveUpThisRound = false;
+        chestRollDecisionPending = true;
+    }
+
+    /**
+     * Per-roll willingness check: evaluates {@code min(100, chestDesire * 2)%} once before
+     * each chest roll; if the check fails, the bot gives up normal chest rolling for the
+     * remainder of this round.
+     */
+    public boolean wantsChestRollThisRound(final int round) {
+        onRoundObserved(round);
+        if (chestGaveUpThisRound) {
+            return false;
+        }
+        if (chestRollDecisionPending) {
+            chestRollDecisionPending = false;
+            final int chance = Math.max(0, Math.min(100, chestDesire * 2));
+            if (chance <= 0 || (chance < 100
+                    && java.util.concurrent.ThreadLocalRandom.current().nextInt(100) >= chance)) {
+                chestGaveUpThisRound = true;
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Marks that a normal-price chest roll was just executed so the next roll re-evaluates probability. */
+    public void markChestRollAttempted() {
+        this.chestRollDecisionPending = true;
     }
 
     public boolean markChestRevealScored(final String revealKey) {
@@ -530,6 +590,101 @@ public final class CompanionHandle {
         this.committedHuntGoal = null;
         this.committedHuntTargetId = null;
         this.huntCommitUntilMillis = 0L;
+    }
+
+    public boolean randomSprintJumpActive(final long now) {
+        rollRandomMovementHabit(now);
+        return randomSprintJumpMode;
+    }
+
+    public boolean randomWalkOnlyActive(final long now) {
+        rollRandomMovementHabit(now);
+        return randomWalkOnlyMode;
+    }
+
+    private void rollRandomMovementHabit(final long now) {
+        if (now < nextSprintModeRollAtMillis) {
+            return;
+        }
+        final java.util.concurrent.ThreadLocalRandom rng = java.util.concurrent.ThreadLocalRandom.current();
+        nextSprintModeRollAtMillis = now + 2_200L + rng.nextLong(2_600L);
+        final int roll = rng.nextInt(100);
+        // Randomly alternate between flat sprinting, sporadic sprint-jumping, and casual walking
+        randomSprintJumpMode = roll < 38;
+        randomWalkOnlyMode = roll >= 78;
+    }
+
+    public double traineeStrafeAngle() {
+        return traineeStrafeAngle;
+    }
+
+    public long traineeStrafeUntilMillis() {
+        return traineeStrafeUntilMillis;
+    }
+
+    public void setTraineeStrafe(final double angle, final long untilMillis) {
+        this.traineeStrafeAngle = angle;
+        this.traineeStrafeUntilMillis = untilMillis;
+    }
+
+    public UUID traineeMentorUuid() {
+        return traineeMentorUuid;
+    }
+
+    public boolean traineeFollowMentorMode() {
+        return traineeFollowMentorMode;
+    }
+
+    public long traineeRoamModeUntilMillis() {
+        return traineeRoamModeUntilMillis;
+    }
+
+    public void setTraineeRoamMode(final boolean followMentor, final UUID mentorUuid, final long untilMillis) {
+        this.traineeFollowMentorMode = followMentor;
+        this.traineeMentorUuid = mentorUuid;
+        this.traineeRoamModeUntilMillis = untilMillis;
+    }
+
+    public Location traineeRoamGoal() {
+        return traineeRoamGoal;
+    }
+
+    public void setTraineeRoamGoal(final Location goal) {
+        this.traineeRoamGoal = goal == null ? null : goal.clone();
+    }
+
+    public String traineeWatchedWindowId() {
+        return traineeWatchedWindowId;
+    }
+
+    public long traineeWatchedWindowUntilMillis() {
+        return traineeWatchedWindowUntilMillis;
+    }
+
+    public void setTraineeWatchedWindow(final String windowId, final long untilMillis) {
+        this.traineeWatchedWindowId = windowId;
+        this.traineeWatchedWindowUntilMillis = untilMillis;
+    }
+
+    public void clearTraineeWatchedWindow() {
+        this.traineeWatchedWindowId = null;
+        this.traineeWatchedWindowUntilMillis = 0L;
+    }
+
+    public long midLastMimickedZapperEventAtMillis() {
+        return midLastMimickedZapperEventAtMillis;
+    }
+
+    public void setMidLastMimickedZapperEventAtMillis(final long value) {
+        this.midLastMimickedZapperEventAtMillis = value;
+    }
+
+    public long midPendingZapperRollAtMillis() {
+        return midPendingZapperRollAtMillis;
+    }
+
+    public void setMidPendingZapperRollAtMillis(final long value) {
+        this.midPendingZapperRollAtMillis = value;
     }
 
     public boolean updateStage(final String newStage, final long now) {
