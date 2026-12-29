@@ -5388,6 +5388,24 @@ public final class CompanionBrain {
             }
         }
 
+        // 0. R39+ Grandmaster/Elite directive: MID MUST secure Quick Revive before R40+ booth rounds!
+        if (bumperOpen && !grandmasterUuids.isEmpty() && view.round() >= 39
+                && !gp.hasPerk(PerkType.QUICK_REVIVE)
+                && gold >= PerkType.QUICK_REVIVE.getBaseCost()) {
+            final PerkType replace = gp.getPerks().size() < GamePlayer.MAX_PERKS ? null
+                    : (gp.hasPerk(PerkType.SPEED) ? PerkType.SPEED
+                    : (gp.hasPerk(PerkType.FROZEN_BULLETS) ? PerkType.FROZEN_BULLETS
+                    : (gp.hasPerk(PerkType.QUICK_FIRE) ? PerkType.QUICK_FIRE : null)));
+            if (gp.getPerks().size() < GamePlayer.MAX_PERKS || replace != null) {
+                final ComponentDefinition vending = findComponent(view,
+                        ComponentType.PERK_VENDING, "real_perk_vending_bumper");
+                if (vending != null) {
+                    return approachAndBuyPerk(handle, bot, gp, view, vending,
+                            PerkType.QUICK_REVIVE, replace, now);
+                }
+            }
+        }
+
         // 4. Casual Perks once Bumper Cars is open: Extra Health (1..3) -> Quick Revive -> Quick Fire
         if (bumperOpen) {
             final int ehTier = gp.getPerkTier(PerkType.EXTRA_HEALTH);
@@ -5473,6 +5491,41 @@ public final class CompanionBrain {
         final long gold = gp.getGold();
         final double spd = movementSpeed(handle, now);
         final boolean randJump = handle.randomSprintJumpActive(now);
+
+        // 0. R39+ Grandmaster/Elite directive for Trainee (LOW):
+        // Trainees never buy perks on their own before R39, but when paired with EXTREME/HIGH at R39+,
+        // they obey the directive to buy Quick Revive first, and if they still have enough gold,
+        // 100% also buy Frozen Bullets and low-tier Extra Health (capped at Tier 2).
+        if (!grandmasterUuids.isEmpty() && view.round() >= 39
+                && isDoorOpen(view, DOOR_BUMPER_CARS)) {
+            final boolean hasFreeSlot = gp.getPerks().size() < GamePlayer.MAX_PERKS;
+            final int ehTier = gp.getPerkTier(PerkType.EXTRA_HEALTH);
+            PerkType wantedPerk = null;
+            PerkType replacePerk = null;
+            long perkCost = Long.MAX_VALUE;
+            if (!gp.hasPerk(PerkType.QUICK_REVIVE)) {
+                wantedPerk = PerkType.QUICK_REVIVE;
+                perkCost = PerkType.QUICK_REVIVE.getBaseCost();
+                if (!hasFreeSlot) {
+                    replacePerk = gp.hasPerk(PerkType.SPEED) ? PerkType.SPEED
+                            : (gp.hasPerk(PerkType.QUICK_FIRE) ? PerkType.QUICK_FIRE : null);
+                }
+            } else if (!gp.hasPerk(PerkType.FROZEN_BULLETS) && hasFreeSlot) {
+                wantedPerk = PerkType.FROZEN_BULLETS;
+                perkCost = PerkType.FROZEN_BULLETS.getBaseCost();
+            } else if (ehTier < 2 && (ehTier > 0 || hasFreeSlot)) {
+                wantedPerk = PerkType.EXTRA_HEALTH;
+                perkCost = extraHealthNextCost(ehTier);
+            }
+            if (wantedPerk != null && (hasFreeSlot || ehTier > 0 || replacePerk != null)
+                    && gold >= perkCost) {
+                final ComponentDefinition vending = findComponent(view,
+                        ComponentType.PERK_VENDING, "real_perk_vending_bumper");
+                if (vending != null) {
+                    return approachAndBuyPerk(handle, bot, gp, view, vending, wantedPerk, replacePerk, now);
+                }
+            }
+        }
 
         // 1. Mimic Lucky Chest rolling (within 22s of another player/bot rolling — ignores chest reservation!)
         if (isDoorOpen(view, DOOR_ROLLER_COASTER)
@@ -7111,6 +7164,13 @@ public final class CompanionBrain {
                                             final boolean holdFire, final boolean passiveReviving) {
         final boolean o1Alert = o1CalledOutRound == round;
         final boolean preRest = isPreRoundRest(view);
+        // If MID missed buying Quick Revive on R39 (e.g. /zb continue or low gold), grab it during rest!
+        if (preRest && !grandmasterUuids.isEmpty() && !gp.hasPerk(PerkType.QUICK_REVIVE)
+                && isDoorOpen(view, DOOR_BUMPER_CARS)
+                && gp.getGold() >= PerkType.QUICK_REVIVE.getBaseCost()
+                && trySkilledCasualEconomy(handle, bot, gp, view, now, visibleTarget, false)) {
+            return;
+        }
         final Location refillStand = new Location(bot.getWorld(), -6.5, 71.0, 27.5);
         final UUID id = bot.getUniqueId();
         final long refillCost = ammoRefillCost(round);
@@ -7245,6 +7305,16 @@ public final class CompanionBrain {
                                                final boolean holdFire, final boolean passiveReviving) {
         final Location safeCorner = new Location(bot.getWorld(),
                 LOW_BOOTH_FLOOR_X, LOW_BOOTH_FLOOR_Y, LOW_BOOTH_FLOOR_Z);
+        // If LOW missed the R39 Quick Revive / Frozen Bullets / EH1-2 directive (e.g. /zb continue), buy during rest!
+        if (isPreRoundRest(view) && !grandmasterUuids.isEmpty()
+                && isDoorOpen(view, DOOR_BUMPER_CARS)
+                && (!gp.hasPerk(PerkType.QUICK_REVIVE)
+                || !gp.hasPerk(PerkType.FROZEN_BULLETS)
+                || gp.getPerkTier(PerkType.EXTRA_HEALTH) < 2)
+                && tryTraineeMimicBehavior(handle, bot, gp, view, now, visibleTarget, false)) {
+            setBotSneaking(bot, false);
+            return;
+        }
         final Location refillStand = new Location(bot.getWorld(), -6.5, 71.0, 27.5);
         final UUID id = bot.getUniqueId();
         final boolean gmRefillLive = grandmasterRefillTripId > 0
