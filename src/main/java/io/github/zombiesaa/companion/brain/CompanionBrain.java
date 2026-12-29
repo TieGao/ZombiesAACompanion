@@ -1944,13 +1944,20 @@ public final class CompanionBrain {
         if (!lastWaveSettled) {
             return false;
         }
-        // On late X1 Zombie Wolf rounds (R61/71/81/91), do NOT step out of the booth while a wolf pack
-        // is still alive (fast wolves deal heavy burst damage in the open!).
+        // On late X1 Zombie Wolf rounds (R61/71/81/91), do NOT step out while an active wolf PACK (>= 3)
+        // is roaming on the ground (<= y=80); stray wolves (<= 2) or any wolf snagged up in the sky
+        // (> y=80) MUST allow safeCleanup so bots step out and snipe them instead of deadlocking!
         if (view.round() >= 60 && view.round() % 10 == 1) {
+            int groundWolves = 0;
             for (final LivingEntity mob : view.liveZombies()) {
-                if (mob != null && mob.isValid() && !mob.isDead() && mob.getType() == EntityType.WOLF) {
-                    return false;
+                if (mob != null && mob.isValid() && !mob.isDead()
+                        && mob.getType() == EntityType.WOLF
+                        && mob.getLocation().getY() <= 80.0) {
+                    groundWolves++;
                 }
+            }
+            if (groundWolves >= 3) {
+                return false;
             }
         }
         // Exact AiPlan condition: zero of the 6 high-threat mobs on the map & no active 9s Giant warning.
