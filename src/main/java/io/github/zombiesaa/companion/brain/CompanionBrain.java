@@ -815,7 +815,7 @@ public final class CompanionBrain {
         }
         // In open-field combat (non-booth rounds), dodge BOTH Ghast LargeFireballs AND Blaze SmallFireballs!
         // Knife-Block strictly blocks arrows / Blaze SmallFireballs / ShulkerBullets — NEVER Ghast LargeFireballs!
-        final Projectile incomingProj = (round != 101 && !suppressCleanupBlock
+        final Projectile incomingProj = (!worldEnderRound && !suppressCleanupBlock
                 && (handle.has(CompanionAbility.DODGE) || handle.has(CompanionAbility.KNIFE_BLOCK)))
                 ? findIncomingProjectile(bot, !boothRound) : null;
         if (incomingProj != null && !(boothRound && isOnBoothPlatform(bot.getLocation(), 72.00))) {
@@ -838,7 +838,7 @@ public final class CompanionBrain {
         // 0b. Sustain an active directional Knife-Block window before counter-firing
         //     (In the elevated R40+ booth, fall through to tickGrandmasterBoothDefense so
         //      we can perform AutoBlock-style atomic shoot + immediate re-guard in the same tick!)
-        if (round != 101 && !approachingRevive && handle.has(CompanionAbility.KNIFE_BLOCK)
+        if (!worldEnderRound && !approachingRevive && handle.has(CompanionAbility.KNIFE_BLOCK)
                 && !(boothRound && isOnBoothPlatform(bot.getLocation(), 72.00))
                 && now < handle.blockUntilMillis()) {
             final LivingEntity closestMob = nearestThreatAny(bot, view, boothRound ? 12.0 : 6.5);
@@ -1225,8 +1225,8 @@ public final class CompanionBrain {
             final boolean rangedDanger = isRangedMob(visibleTarget) && distance <= 22.0;
 
             // Directional Knife-Block when pressured in melee, vs Space Blaster in LOS, or low HP.
-            // Never block on R101 World Ender (pure GUNS DPS!); during Insta-Kill, shoot instead of turtling!
-            final boolean shouldBlock = round != 101 && handle.has(CompanionAbility.KNIFE_BLOCK)
+            // Never block on World Ender (pure GUNS DPS!); during Insta-Kill, shoot instead of turtling!
+            final boolean shouldBlock = !worldEnderRound && handle.has(CompanionAbility.KNIFE_BLOCK)
                     && now >= handle.blockCooldownUntilMillis()
                     && (!instaKill || visibleTarget.getType() == EntityType.GIANT)
                     && ((distance <= 3.5 && (selfHealthRatio <= 0.72 || closeThreats.size() >= 2))
@@ -1793,44 +1793,91 @@ public final class CompanionBrain {
         }
         final long gold = gp.getGold();
         final int round = view.round();
+        final ArmorTier currentArmor = gp.getArmorTier();
+        final ArmorTier nextArmor = ArmorTier.next(currentArmor);
+        final boolean coasterOpen = isDoorOpen(view, DOOR_ROLLER_COASTER);
         final boolean ferrisOpen = isDoorOpen(view, DOOR_FERRIS_WHEEL);
         final boolean bumperOpen = isDoorOpen(view, DOOR_BUMPER_CARS);
-        if (!ferrisOpen && gold >= 1_500L && handle.has(CompanionAbility.OPEN_DOORS)) {
-            return true;
+        // Must stay strictly aligned with tryAiPlanEconomy stage gates so a bot never exits the
+        // booth only to have tryAiPlanEconomy return false and immediately bounce back onto the booth!
+        if (!coasterOpen) {
+            return gold >= DOOR_ROLLER_COASTER_COST && handle.has(CompanionAbility.OPEN_DOORS);
         }
-        if (ferrisOpen && gold >= 1_500L
-                && (findUnmaxedFamilySlot(bot, WeaponFamily.ZAPPER) >= 0
-                || findNextSecondaryUltimateSlot(bot, handle.isSupportHealer(), round) >= 0)) {
-            return true;
+        if (currentArmor == null || currentArmor.getOrder() < ArmorTier.IRON_SET.getOrder()) {
+            return nextArmor != null && gold >= nextArmor.getCost();
         }
-        if (!bumperOpen && gold >= 1_500L && handle.has(CompanionAbility.OPEN_DOORS)) {
-            return true;
+        if (!ownsFamily(bot, WeaponFamily.ZAPPER) && !handle.isSupportHealer()) {
+            return false; // Never leave booth during R40+ 10s rest to gamble Lucky Chest
         }
-        final ArmorTier nextArmor = ArmorTier.next(gp.getArmorTier());
-        if (nextArmor != null && gold >= nextArmor.getCost()) {
-            return true;
+        if (!ferrisOpen) {
+            return gold >= 1_500L && handle.has(CompanionAbility.OPEN_DOORS);
         }
-        if (bumperOpen) {
-            final int extraHealthTier = gp.getPerkTier(PerkType.EXTRA_HEALTH);
-            if (extraHealthTier < 5 && gold >= extraHealthNextCost(extraHealthTier)) {
+        if (findUnmaxedFamilySlot(bot, WeaponFamily.ZAPPER) >= 0) {
+            return gold >= 1_500L;
+        }
+        if (!bumperOpen) {
+            return gold >= 1_500L && handle.has(CompanionAbility.OPEN_DOORS);
+        }
+        final int extraHealthTier = gp.getPerkTier(PerkType.EXTRA_HEALTH);
+        // Stage 7 gate: check perks in exact tryAiPlanEconomy order
+        if (handle.isSupportHealer()) {
+            final boolean hasFreePerkSlot = gp.getPerks().size() < GamePlayer.MAX_PERKS;
+            final boolean canReplace = gp.hasPerk(PerkType.QUICK_FIRE) || gp.hasPerk(PerkType.SPEED);
+            if (!gp.hasPerk(PerkType.FROZEN_BULLETS) && (hasFreePerkSlot || canReplace)) {
+                return gold >= PerkType.FROZEN_BULLETS.getBaseCost();
+            }
+            if (!gp.hasPerk(PerkType.QUICK_REVIVE) && (hasFreePerkSlot || canReplace)) {
+                return gold >= PerkType.QUICK_REVIVE.getBaseCost();
+            }
+            if (extraHealthTier < 4 && (extraHealthTier > 0 || hasFreePerkSlot || canReplace)) {
+                return gold >= extraHealthNextCost(extraHealthTier);
+            }
+        } else if (!gp.hasPerk(PerkType.QUICK_FIRE) || extraHealthTier < 4) {
+            final boolean hasFreePerkSlot = gp.getPerks().size() < GamePlayer.MAX_PERKS;
+            final boolean canReplace = gp.hasPerk(PerkType.SPEED) || gp.hasPerk(PerkType.FROZEN_BULLETS);
+            final long perkCost = !gp.hasPerk(PerkType.QUICK_FIRE)
+                    ? PerkType.QUICK_FIRE.getBaseCost() : extraHealthNextCost(extraHealthTier);
+            final boolean slotOk = hasFreePerkSlot
+                    || (gp.hasPerk(PerkType.QUICK_FIRE) && extraHealthTier > 0) || canReplace;
+            return slotOk && gold >= perkCost;
+        }
+        // Stage 8 gate: secondary weapon ultimate
+        if (findNextSecondaryUltimateSlot(bot, handle.isSupportHealer(), round) >= 0) {
+            return gold >= 1_500L;
+        }
+        // Stage 9 gate: Diamond Boots -> Helmet -> Leggings -> Extra Health 5 -> Diamond Chestplate
+        if (nextArmor != null && nextArmor.getOrder() > ArmorTier.IRON_SET.getOrder()
+                && nextArmor != ArmorTier.DIAMOND_CHESTPLATE) {
+            return gold >= nextArmor.getCost();
+        }
+        if (extraHealthTier < 5) {
+            return gold >= extraHealthNextCost(extraHealthTier);
+        }
+        if (nextArmor == ArmorTier.DIAMOND_CHESTPLATE) {
+            return gold >= nextArmor.getCost();
+        }
+        // Stage 10 gate: post-Full-Diamond Extra Health 6..10 / Ultimate 1..5 / Quick Revive
+        if (gp.hasFullDiamondArmor()) {
+            final int playerCount = view.session().getEffectivePlayerCount();
+            final boolean ultEnabled = !handle.isSupportHealer()
+                    && view.session().getGameplayOptions().ultimatePerk();
+            if (!ultEnabled && !gp.hasPerk(PerkType.QUICK_REVIVE)
+                    && gp.getPerks().size() < GamePlayer.MAX_PERKS
+                    && gold >= PerkType.QUICK_REVIVE.getBaseCost()) {
                 return true;
             }
-            if (!handle.isSupportHealer() && !gp.hasPerk(PerkType.QUICK_FIRE)
-                    && gold >= PerkType.QUICK_FIRE.getBaseCost()) {
-                return true;
+            final int ultTier = gp.getPerkTier(PerkType.ULTIMATE);
+            final long ehCost = extraHealthTier < PerkType.EXTRA_HEALTH.maxTier()
+                    ? PerkType.EXTRA_HEALTH.costForNextTier(extraHealthTier, playerCount) : Long.MAX_VALUE;
+            final long ultCost = (ultEnabled && ultTier < PerkType.ULTIMATE.maxTier())
+                    ? PerkType.ULTIMATE.costForNextTier(ultTier, playerCount) : Long.MAX_VALUE;
+            if (ehCost <= ultCost) {
+                return ehCost < Long.MAX_VALUE && gold >= ehCost;
             }
-            if (gp.hasFullDiamondArmor()) {
-                final int playerCount = view.session().getEffectivePlayerCount();
-                final boolean ultEnabled = !handle.isSupportHealer()
-                        && view.session().getGameplayOptions().ultimatePerk();
-                final int ultTier = gp.getPerkTier(PerkType.ULTIMATE);
-                final long ehCost = extraHealthTier < PerkType.EXTRA_HEALTH.maxTier()
-                        ? PerkType.EXTRA_HEALTH.costForNextTier(extraHealthTier, playerCount) : Long.MAX_VALUE;
-                final long ultCost = (ultEnabled && ultTier < PerkType.ULTIMATE.maxTier())
-                        ? PerkType.ULTIMATE.costForNextTier(ultTier, playerCount) : Long.MAX_VALUE;
-                if (gold >= Math.min(ehCost, ultCost)) {
-                    return true;
-                }
+            if (ultCost < Long.MAX_VALUE && gold >= ultCost) {
+                final boolean slotOk = ultTier > 0 || gp.getPerks().size() < GamePlayer.MAX_PERKS
+                        || gp.hasPerk(PerkType.QUICK_REVIVE) || gp.hasPerk(PerkType.SPEED);
+                return slotOk;
             }
         }
         return false;
@@ -2360,8 +2407,17 @@ public final class CompanionBrain {
 
         // 1b. Pre-round 10s rest upgrades (Ultimate Machine / Perks / Diamond Armor) so bots keep
         //     gradually upgrading their loadout during R40-R100 instead of freezing at R40!
-        if (wantRestUpgrade && tryAiPlanEconomy(handle, bot, gp, view, now, null, false, false, false)) {
-            return;
+        //     If briefly on shop cooldown between consecutive purchases while off the booth, wait in
+        //     place instead of bouncing back onto the booth for 0.5s and exiting again!
+        if (wantRestUpgrade) {
+            if (tryAiPlanEconomy(handle, bot, gp, view, now, null, false, false, false)) {
+                return;
+            }
+            if (now < handle.nextShopAtMillis() && !isOnBoothPlatform(bot.getLocation(), 72.05)) {
+                navigator.brake(bot);
+                handle.setLastAction("late rest wait shop");
+                return;
+            }
         }
 
         // 2. Last-wave safe cleanup (zero Giants / O1 / Mini Space Blaster / World Ender):
@@ -2565,7 +2621,7 @@ public final class CompanionBrain {
 
         final boolean wantBlock = handle.has(CompanionAbility.KNIFE_BLOCK)
                 && !swordDisabled
-                && round != 101
+                && !isWorldEnderRound(view, round)
                 && !slidingInBooth
                 && blockSummary.blockYaw() != null
                 && (blockSummary.incomingProjectileThreat()
@@ -3092,10 +3148,10 @@ public final class CompanionBrain {
         //   Quick Fire / Extra Health (Stage 7), Secondary Weapon Ultimate (Stage 8), or Diamond Armor!
         final boolean hasZapperNow = ownsFamily(bot, WeaponFamily.ZAPPER);
         final boolean earlyChestWindow = !ferrisOpen && round < 18;
-        final boolean needChestRoll = !hasZapperNow
-                || (handle.isSupportHealer()
-                ? (round < 25 && gp.getSkill() != SkillType.HEAL && handle.chestDesire() > 0)
-                : (earlyChestWindow && !hasGraduatedLoadout(bot, gp) && handle.chestDesire() > 0));
+        final boolean wantOptionalEarlyChest = handle.isSupportHealer()
+                ? (round < 25 && gp.getSkill() != SkillType.HEAL)
+                : (earlyChestWindow && !hasGraduatedLoadout(bot, gp));
+        final boolean needChestRoll = !hasZapperNow || wantOptionalEarlyChest;
         if (handle.has(CompanionAbility.LUCKY_CHEST) && needChestRoll) {
             // Do not fight with urgent main-gun ammo refill! Finish refilling before rolling again.
             if (handle.has(CompanionAbility.AUTO_REFILL)
@@ -3110,6 +3166,7 @@ public final class CompanionBrain {
                 final Location stand = luckyChestStandLocation(bot.getWorld(), chest);
                 if (chestState.state() == ChestVisualState.IDLE
                         && !isDestinationBlockedByBlob(stand, view)
+                        && (!hasZapperNow || handle.wantsChestRollThisRound(round))
                         && tryReserveChestApproach(chest.id(), bot,
                         bot.getLocation().distanceSquared(stand), now)) {
                     if (threat != null && handle.has(CompanionAbility.SHOOT)) {
@@ -3261,19 +3318,19 @@ public final class CompanionBrain {
         final boolean hasTopSecondary = ownsFamily(bot, WeaponFamily.RAINBOW_RIFLE)
                 || ownsFamily(bot, WeaponFamily.GOLD_DIGGER);
         if (round < 40 && handle.has(CompanionAbility.LUCKY_CHEST) && gold >= 1_000L) {
-            final boolean needBackfillWeapon = !hasGradWeaponsNow
-                    && (round >= 28 || handle.wantsChestRollThisRound(round));
+            final boolean needBackfillWeapon = !hasGradWeaponsNow;
             final boolean wantUpgradeDbsgToTop = hasGradWeaponsNow && !hasTopSecondary
-                    && round < 36 && gold >= 2_500L && handle.chestDesire() >= 40
-                    && handle.wantsChestRollThisRound(round);
+                    && round < 36 && gold >= 2_500L && handle.chestDesire() >= 40;
             if (needBackfillWeapon || wantUpgradeDbsgToTop) {
                 final ComponentDefinition chest = findComponent(view, ComponentType.LUCKY_CHEST,
                         DEFAULT_LUCKY_CHEST_ID);
                 if (chest != null) {
                     final ChestState chestState = inspectLuckyChest(bot.getWorld(), view, chest, now);
                     final Location stand = luckyChestStandLocation(bot.getWorld(), chest);
+                    final boolean forcedPreR40 = needBackfillWeapon && round >= 28;
                     if (chestState.state() == ChestVisualState.IDLE
                             && !isDestinationBlockedByBlob(stand, view)
+                            && (forcedPreR40 || handle.wantsChestRollThisRound(round))
                             && tryReserveChestApproach(chest.id(), bot,
                             bot.getLocation().distanceSquared(stand), now)) {
                         if (threat != null && handle.has(CompanionAbility.SHOOT)) {
@@ -4275,6 +4332,11 @@ public final class CompanionBrain {
                 handle.setLastAction("go discard chest");
                 return true;
             }
+            if (now < handle.nextShopAtMillis()) {
+                navigator.brake(bot);
+                handle.setLastAction("wait discard chest");
+                return true;
+            }
             setBotSneaking(bot, true);
             try {
                 swingAndFace(bot, luckyChestCenter(bot.getWorld(), chest));
@@ -4545,8 +4607,15 @@ public final class CompanionBrain {
             return false;
         }
         swingAndFace(bot, hitboxCenter);
-        Bukkit.getPluginManager().callEvent(new org.bukkit.event.player.PlayerInteractEntityEvent(
-                bot, corpse, org.bukkit.inventory.EquipmentSlot.HAND));
+        final org.bukkit.event.player.PlayerInteractEntityEvent interactEvent =
+                new org.bukkit.event.player.PlayerInteractEntityEvent(
+                        bot, corpse, org.bukkit.inventory.EquipmentSlot.HAND);
+        Bukkit.getPluginManager().callEvent(interactEvent);
+        // Only lease hands-free revive if the server actually handled (cancelled) the corpse hit!
+        // On older ZombiesAA builds without hands-free corpse revive, fall back cleanly to Shift revive.
+        if (!interactEvent.isCancelled()) {
+            return false;
+        }
         handsFreeRevivesByTarget.put(downed.getUniqueId(),
                 new BotReservation(bot.getUniqueId(), 0.0, now + HANDS_FREE_REVIVE_LEASE_MILLIS));
         activeReviversByTarget.put(downed.getUniqueId(), bot.getUniqueId());
