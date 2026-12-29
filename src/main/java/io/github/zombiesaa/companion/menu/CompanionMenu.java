@@ -610,8 +610,8 @@ public final class CompanionMenu implements CompanionMenuProvider, Listener {
                     : "Trainee: loves Flamethrower, hates Zapper, no breakout";
             case MID -> zh ? "休闲玩家：基础避怪、听宗师喊 eco、休闲买装"
                     : "Skilled: basic kite, obeys GM eco callouts, casual shop";
-            case HIGH -> zh ? "老玩家：高爆头、懂 Eco/巨人点，不守亭不报点"
-                    : "Elite: high HS, knows eco/giants, no booth/callouts";
+            case HIGH -> zh ? "老玩家：高爆头、懂 Eco/巨人点、亭子铁栅栏居中守点"
+                    : "Elite: high HS, knows eco/giants, center-bars booth hold";
             case EXTREME -> zh ? "WR 宗师：亭子/灭世者3点/狂潮分工/报点/脱手救"
                     : "Grandmaster: full WR booth/WE/Spree/callouts/revive";
         };

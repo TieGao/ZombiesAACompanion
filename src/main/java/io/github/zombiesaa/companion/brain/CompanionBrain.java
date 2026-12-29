@@ -263,6 +263,25 @@ public final class CompanionBrain {
     private boolean sneakedThisTick;
     private int trackedWaveRound = -1;
     private int ecoCalledOutRound = -1;
+    private int o1CalledOutRound = -1;
+    private int grandmasterRefillTripId;
+    private long grandmasterRefillStartedAtMillis;
+    private long grandmasterRefillActiveUntilMillis;
+    private final Map<UUID, TraineeRefillFollowState> traineeRefillFollows = new HashMap<>();
+
+    private static final double MID_BOOTH_TRAPDOOR_X = 14.50;
+    private static final double MID_BOOTH_TRAPDOOR_Y = 72.19;
+    private static final double MID_BOOTH_TRAPDOOR_Z = 14.50;
+    private static final double LOW_BOOTH_FLOOR_X = 14.70;
+    private static final double LOW_BOOTH_FLOOR_Y = 71.00;
+    private static final double LOW_BOOTH_FLOOR_Z = 12.70;
+
+    private static final class TraineeRefillFollowState {
+        int tripId;
+        long delayMillis;
+        boolean willMimicRefill;
+        boolean mimicDone;
+    }
     private long roundStartedAtMillis;
     private long allRemainingSpawnedSinceMillis;
     private boolean sawLiveZombieInTrackedRound;
@@ -498,6 +517,11 @@ public final class CompanionBrain {
         firstShoppingSpreeTriggered = false;
         trackedWaveRound = -1;
         ecoCalledOutRound = -1;
+        o1CalledOutRound = -1;
+        grandmasterRefillTripId = 0;
+        grandmasterRefillStartedAtMillis = 0L;
+        grandmasterRefillActiveUntilMillis = 0L;
+        traineeRefillFollows.clear();
         roundStartedAtMillis = 0L;
         allRemainingSpawnedSinceMillis = 0L;
         sawLiveZombieInTrackedRound = false;
@@ -751,7 +775,8 @@ public final class CompanionBrain {
                 && isWorldEnderRound(view, round)
                 && (view.mapId() == null || "aa".equalsIgnoreCase(view.mapId()));
         final boolean postWorldEnderRound = isPostWorldEnderRound(view, round);
-        final boolean boothRound = handle.tier() == CompanionTier.EXTREME
+        final boolean boothRound = (handle.tier() == CompanionTier.EXTREME
+                || handle.tier() == CompanionTier.HIGH)
                 && handle.has(CompanionAbility.LATE_GAME)
                 && !worldEnderRound && !postWorldEnderRound
                 && isBoothDefenseRound(round)
@@ -1110,6 +1135,25 @@ public final class CompanionBrain {
             tickGrandmasterBoothDefense(handle, bot, gp, view, now, round,
                     visibleTarget, incomingProj, holdFire, instaKill, selfHealthRatio, passiveReviving);
             return;
+        }
+        // R40-R100 MID & LOW danger awareness:
+        // Both tiers sense R40+ is dangerous (without knowing which rounds are high- vs normal-threat).
+        // - MID understands Grandmaster's o1 callout, perches on the iron trapdoor (14.50, 72.19, 14.50).
+        // - LOW camps the floor corner (14.70, 71.00, 12.70) (revivable by GM), never proactively refills,
+        //   and lazily follows a Grandmaster leaving for ammo refill after 2-3s (mimicking 1 gun refill,
+        //   strongly preferring Flamethrower).
+        if (round >= 40 && round <= 100 && !worldEnderRound
+                && (view.mapId() == null || "aa".equalsIgnoreCase(view.mapId()))) {
+            if (handle.tier() == CompanionTier.MID) {
+                tickMidLateTrapdoorDefense(handle, bot, gp, view, now, round,
+                        visibleTarget, holdFire, passiveReviving);
+                return;
+            }
+            if (handle.tier() == CompanionTier.LOW) {
+                tickLowLateFloorCornerDefense(handle, bot, gp, view, now, round,
+                        visibleTarget, holdFire, passiveReviving);
+                return;
+            }
         }
         navigator.clearExactSpot(bot);
 
@@ -2169,6 +2213,7 @@ public final class CompanionBrain {
         if (!shouldUrgentRefillNow(handle, bot, gp, view, now, round)) {
             return false;
         }
+        recordGrandmasterRefillActivity(handle, now);
         // Drop any Knife-Block so we sprint at full speed to the Ammo Refill station and back!
         if (now < handle.blockUntilMillis() || bot.isHandRaised() || bot.isBlocking()) {
             handle.setBlockUntilMillis(0L);
@@ -2469,10 +2514,16 @@ public final class CompanionBrain {
 
     private Location boothSlotTarget(final org.bukkit.World world, final int slot,
                                      final int round, final boolean giantDps) {
+        return boothSlotTarget(world, slot, round, giantDps, false);
+    }
+
+    private Location boothSlotTarget(final org.bukkit.World world, final int slot,
+                                     final int round, final boolean giantDps,
+                                     final boolean centerIronBarsOnly) {
         final double slotOffset = Math.max(0, Math.min(2, slot - 1)) * 0.28;
         final double x;
         final double z;
-        if (isDaBombRound(round)) {
+        if (isDaBombRound(round) || centerIronBarsOnly) {
             x = BOOTH_WALL_X;
             z = BOOTH_BOMB_CENTER_Z + (slot - 2) * 0.18;
         } else if (giantDps) {
@@ -2567,8 +2618,10 @@ public final class CompanionBrain {
             jumpIfLow = bot.getLocation().getY() < 72.05;
             yaw = BOMB_TRAPDOOR_YAW;
             pitch = BOMB_TRAPDOOR_PITCH;
-        } else if (isDaBombRound(round)) {
-            target = boothSlotTarget(bot.getWorld(), handle.slot(), round, false);
+        } else if (isDaBombRound(round) || handle.tier() == CompanionTier.HIGH) {
+            // X6/X8 Da Bomb hold AND Elite (HIGH) late-game booth tactic: hold centered behind the iron bars
+            // without sliding out to the north Giant DPS ledge.
+            target = boothSlotTarget(bot.getWorld(), handle.slot(), round, false, true);
             braceWallX = true;
             braceCornerZ = 0;
             jumpIfLow = bot.getLocation().getY() < 72.75;
@@ -2774,9 +2827,11 @@ public final class CompanionBrain {
         final Location boothCenterRef = new Location(bot.getWorld(), BOOTH_WALL_X, BOOTH_LEDGE_Y, BOOTH_SAFE_CORNER_Z);
         final boolean daBombRound = isDaBombRound(round);
         final boolean bombWave1 = daBombRound && isDaBombWave1Phase(view, bot, round, now);
+        final boolean eliteCenterOnly = handle.tier() == CompanionTier.HIGH;
         final boolean currentlyNearGiantDps = isOnBoothPlatform(pos, 72.75) && pos.getZ() < BOOTH_BOMB_CENTER_Z;
-        final boolean giantDps = !daBombRound && shouldUseGiantDpsSpot(view, boothCenterRef, currentlyNearGiantDps);
-        final Location targetSpot = boothSlotTarget(bot.getWorld(), handle.slot(), round, giantDps);
+        final boolean giantDps = !eliteCenterOnly && !daBombRound
+                && shouldUseGiantDpsSpot(view, boothCenterRef, currentlyNearGiantDps);
+        final Location targetSpot = boothSlotTarget(bot.getWorld(), handle.slot(), round, giantDps, eliteCenterOnly);
 
         final double requiredY = bombWave1 ? 72.05 : 72.75;
         final boolean onBoothLedgeOrTrapdoor = isOnBoothPlatform(pos, 72.05);
@@ -3827,6 +3882,7 @@ public final class CompanionBrain {
             return false;
         }
         final double distToStation = bot.getLocation().distance(standPos);
+        recordGrandmasterRefillActivity(handle, now);
         // If already right at the station (<= 3.4m), complete the 1-tick refill immediately
         // instead of aborting on a nearby zombie and oscillating back to Lucky Chest!
         if (distToStation > 3.4) {
@@ -6832,6 +6888,171 @@ public final class CompanionBrain {
         return CompanionWeaponInventory.findWeaponSlot(actions, bot, wanted);
     }
 
+    private void recordGrandmasterRefillActivity(final CompanionHandle handle, final long now) {
+        if (handle == null || handle.tier() != CompanionTier.EXTREME) {
+            return;
+        }
+        if (now > grandmasterRefillActiveUntilMillis + 1_500L) {
+            grandmasterRefillStartedAtMillis = now;
+            grandmasterRefillTripId++;
+        }
+        grandmasterRefillActiveUntilMillis = now + 2_200L;
+    }
+
+    /**
+     * R40-R100 Skilled (MID) defense: senses R40+ is dangerous (and hears Grandmaster's {@code o1}
+     * callout so it treats {@code o1} rounds as extra-high danger), perches on top of the iron
+     * trapdoor at {@code (14.50, 72.19, 14.50)} and shoots threats in FOV.
+     */
+    private void tickMidLateTrapdoorDefense(final CompanionHandle handle, final Player bot,
+                                            final GamePlayer gp, final GameView view,
+                                            final long now, final int round,
+                                            final LivingEntity visibleTarget,
+                                            final boolean holdFire, final boolean passiveReviving) {
+        final boolean o1Alert = o1CalledOutRound == round;
+        // Opportunistic refill when not in an o1 alert and safely clear of threats
+        if (!o1Alert && !passiveReviving && trySmartAutoRefill(handle, bot, gp, view, now, visibleTarget)) {
+            handle.setLastAction("mid r40+ refill");
+            return;
+        }
+        final Location trapdoorSpot = new Location(bot.getWorld(),
+                MID_BOOTH_TRAPDOOR_X, MID_BOOTH_TRAPDOOR_Y, MID_BOOTH_TRAPDOOR_Z);
+        final Location cur = bot.getLocation();
+        final double horizDist = Math.hypot(cur.getX() - MID_BOOTH_TRAPDOOR_X, cur.getZ() - MID_BOOTH_TRAPDOOR_Z);
+        if (horizDist > 2.2) {
+            navigator.clearExactSpot(bot);
+            final Location approach = new Location(bot.getWorld(),
+                    MID_BOOTH_TRAPDOOR_X, 71.0, MID_BOOTH_TRAPDOOR_Z);
+            navigator.moveToward(bot, approach, 0.55, movementSpeed(handle, now), 0,
+                    handle.randomSprintJumpActive(now), CompanionNavigator.NavPriority.OBJECTIVE);
+        } else {
+            // Hop cleanly onto the y=72.19 iron trapdoor and hold position facing west toward the plaza
+            navigator.holdExactSpot(bot, trapdoorSpot, 0.18, true, false, 90.0f, 0.0f, 300L);
+        }
+        setBotSneaking(bot, passiveReviving);
+        if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
+            aimAndShoot(handle, bot, gp, view, visibleTarget, now);
+            handle.setLastAction((o1Alert ? "mid o1 trapdoor -> " : "mid trapdoor -> ") + targetName(visibleTarget));
+        } else {
+            handle.setLastAction(o1Alert ? "mid hold trapdoor (o1!)" : "mid hold trapdoor");
+        }
+    }
+
+    /**
+     * R40-R100 Trainee (LOW) defense: thinks the floor corner {@code (14.70, 71.00, 12.70)} beside
+     * the booth is safe (where a Grandmaster can easily revive them), never wanders aimlessly or
+     * proactively refills, and lazily follows a Grandmaster leaving to refill after a 2-3s delay
+     * (with clumsy random walk/sprint/sprint-jump and a chance to mimic-refill 1 gun, favoring
+     * Flamethrower).
+     */
+    private void tickLowLateFloorCornerDefense(final CompanionHandle handle, final Player bot,
+                                               final GamePlayer gp, final GameView view,
+                                               final long now, final int round,
+                                               final LivingEntity visibleTarget,
+                                               final boolean holdFire, final boolean passiveReviving) {
+        final Location safeCorner = new Location(bot.getWorld(),
+                LOW_BOOTH_FLOOR_X, LOW_BOOTH_FLOOR_Y, LOW_BOOTH_FLOOR_Z);
+        final Location refillStand = new Location(bot.getWorld(), -6.5, 71.0, 27.5);
+        final UUID id = bot.getUniqueId();
+        final boolean gmRefillLive = grandmasterRefillTripId > 0
+                && now <= grandmasterRefillActiveUntilMillis + 2_000L;
+
+        TraineeRefillFollowState follow = traineeRefillFollows.get(id);
+        if (gmRefillLive && (follow == null || follow.tripId != grandmasterRefillTripId)) {
+            follow = new TraineeRefillFollowState();
+            follow.tripId = grandmasterRefillTripId;
+            follow.delayMillis = 2_000L + ThreadLocalRandom.current().nextLong(1_001L);
+            follow.willMimicRefill = ThreadLocalRandom.current().nextDouble() < 0.70;
+            follow.mimicDone = false;
+            traineeRefillFollows.put(id, follow);
+        }
+
+        final boolean shouldFollowGmToRefill = follow != null
+                && !follow.mimicDone
+                && follow.tripId == grandmasterRefillTripId
+                && (now - grandmasterRefillStartedAtMillis) >= follow.delayMillis
+                && (now <= grandmasterRefillActiveUntilMillis + 3_500L
+                || bot.getLocation().distance(refillStand) <= 5.5);
+
+        if (shouldFollowGmToRefill) {
+            navigator.clearExactSpot(bot);
+            final double distToStation = bot.getLocation().distance(refillStand);
+            if (distToStation > 3.6) {
+                // Clumsy random walk / flat sprint / sprint-jump — never smooth like Grandmaster!
+                navigator.moveToward(bot, refillStand, 1.0, movementSpeed(handle, now), 1,
+                        handle.randomSprintJumpActive(now), CompanionNavigator.NavPriority.OBJECTIVE);
+                setBotSneaking(bot, passiveReviving);
+                if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
+                    aimAndShoot(handle, bot, gp, view, visibleTarget, now);
+                }
+                handle.setLastAction("low follow gm refill");
+                return;
+            }
+            // Reached ammo station: mimic refilling 1 gun (strongly favoring Flamethrower, else random gun)
+            follow.mimicDone = true;
+            if (follow.willMimicRefill && gp.getGold() >= ammoRefillCost(round)) {
+                ComponentDefinition station = findComponent(view, ComponentType.AMMO_REFILL,
+                        "real_ammo_refill_parkentrance");
+                if (station == null) {
+                    station = nearestComponent(bot, view, ComponentType.AMMO_REFILL, null);
+                }
+                final int pickSlot = pickTraineeMimicRefillSlot(bot);
+                if (station != null && pickSlot >= 1) {
+                    faceTarget(bot, blockCenter(bot, station.trigger()));
+                    selectHotbarSync(bot, pickSlot);
+                    actions.useComponent(bot, station.id());
+                    ServerPlayerInput.syncEquipment(bot);
+                    navigator.brake(bot);
+                    handle.setLastAction("low mimic refill");
+                    return;
+                }
+            }
+        }
+
+        // Hold the "safe" floor corner (14.70, 71.00, 12.70) — never wander off!
+        navigator.clearExactSpot(bot);
+        final Location cur = bot.getLocation();
+        final double horizDist = Math.hypot(cur.getX() - LOW_BOOTH_FLOOR_X, cur.getZ() - LOW_BOOTH_FLOOR_Z);
+        if (horizDist > 0.75) {
+            navigator.moveToward(bot, safeCorner, 0.45, movementSpeed(handle, now), 0,
+                    handle.randomSprintJumpActive(now), CompanionNavigator.NavPriority.OBJECTIVE);
+        } else {
+            navigator.brake(bot);
+            if (visibleTarget == null) {
+                smoothTurnToAngles(bot, 90.0f, 0.0f, 8.0f);
+            }
+        }
+        setBotSneaking(bot, passiveReviving);
+        if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
+            aimAndShoot(handle, bot, gp, view, visibleTarget, now);
+            handle.setLastAction("low safe corner -> " + targetName(visibleTarget));
+        } else {
+            handle.setLastAction("low hold safe corner");
+        }
+    }
+
+    /** Picks 1 firearm slot for Trainee mimic-refill: ~80% Flamethrower if owned, otherwise 1 random owned gun. */
+    private int pickTraineeMimicRefillSlot(final Player bot) {
+        int flameSlot = -1;
+        final List<Integer> gunSlots = new java.util.ArrayList<>();
+        for (int slot = 1; slot <= 3; slot++) {
+            final WeaponType weapon = actions.weaponOf(bot.getInventory().getItem(slot));
+            if (weapon != null && weapon.isFirearm()) {
+                gunSlots.add(slot);
+                if (weapon.getFamily() == WeaponFamily.FLAMETHROWER) {
+                    flameSlot = slot;
+                }
+            }
+        }
+        if (gunSlots.isEmpty()) {
+            return -1;
+        }
+        if (flameSlot >= 1 && ThreadLocalRandom.current().nextDouble() < 0.80) {
+            return flameSlot;
+        }
+        return gunSlots.get(ThreadLocalRandom.current().nextInt(gunSlots.size()));
+    }
+
     /**
      * At the start of special Alien Arcadium rounds (Eco Grow / Mega Eco / Old One o1 / World Ender),
      * randomly picks one online Grandmaster (EXTREME) bot to send an authentic English callout
@@ -6868,6 +7089,9 @@ public final class CompanionBrain {
                 ThreadLocalRandom.current().nextInt(grandmasters.size()));
         if (callout.contains("eco") || callout.contains("blob") || callout.contains("magma")) {
             ecoCalledOutRound = round;
+        }
+        if (callout.contains("o1")) {
+            o1CalledOutRound = round;
         }
         for (final Player viewer : view.onlinePlayers()) {
             if (viewer == null || !viewer.isOnline() || companionUuids.contains(viewer.getUniqueId())) {

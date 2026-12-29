@@ -31,7 +31,8 @@ public enum CompanionTier {
                     CompanionAbility.REPAIR_WINDOWS, CompanionAbility.OPEN_DOORS,
                     CompanionAbility.AUTO_REFILL, CompanionAbility.DODGE,
                     CompanionAbility.KNIFE_BLOCK, CompanionAbility.PICKUP_POWERUPS,
-                    CompanionAbility.ECONOMY, CompanionAbility.LUCKY_CHEST)),
+                    CompanionAbility.ECONOMY, CompanionAbility.LUCKY_CHEST,
+                    CompanionAbility.LATE_GAME)),
     EXTREME("extreme", "Extreme / Grandmaster", "极限档 / 宗师",
             0.8, 90L, 1, 0.95, 150L, 180L,
             EnumSet.allOf(CompanionAbility.class));
