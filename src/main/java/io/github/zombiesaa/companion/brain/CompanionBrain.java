@@ -1201,6 +1201,62 @@ public final class CompanionBrain {
         }
         navigator.clearExactSpot(bot);
 
+        final boolean knowsArenaSpots = handle.tier() == CompanionTier.EXTREME
+                || handle.tier() == CompanionTier.HIGH;
+        final boolean giantWarningNow = isGiantWarningActive(view, round, now);
+        final boolean stuckStragglerHunt = visibleTarget == null
+                && view.remainingZombies() > 0 && view.remainingZombies() <= 6
+                && (now - handle.lastSawTargetAtMillis()) >= 5_000L;
+
+        // 2a. Eco Grow Blob Round 30s Shelter Lock (EXTREME / HIGH only, NEVER on Mega Blob / Mega Magma!):
+        // At the start of any standard Blob/Magma Eco Grow round (R18,23,26,29,31,33,34,39,43,47,52),
+        // regardless of where the bot currently is (e.g. walking to Ferris Wheel to upgrade weapons or
+        // already inside Ferris Wheel / Bumper Cars), immediately abort shopping/upgrading, sprint-jump
+        // back to the Roller Coaster safe refuge, and cool down venturing out for ~30s while Blobs grow!
+        final boolean ecoGrowShelterActive = knowsArenaSpots
+                && coasterOpenNow
+                && !boothRound && !worldEnderRound
+                && isEcoGrowBlobRound(round)
+                && !isMegaBlobRound(round)
+                && !isPreRoundRest(view)
+                && roundStartedAtMillis > 0L
+                && (now - roundStartedAtMillis) < 30_000L
+                && !stuckStragglerHunt;
+        if (ecoGrowShelterActive) {
+            final boolean giantLiveOrWarn = hasAnyLiveGiant(view) || giantWarningNow;
+            final Location refuge = giantLiveOrWarn
+                    ? new Location(bot.getWorld(), RC_GIANT_AWNING_X, RC_GIANT_AWNING_Y, RC_GIANT_AWNING_Z)
+                    : new Location(bot.getWorld(), RC_BLOB_REFUGE_X, RC_BLOB_REFUGE_Y, RC_BLOB_REFUGE_Z);
+            final boolean insideRcRefuge = bot.getLocation().getX() < -14.0
+                    && bot.getLocation().getZ() >= 18.0
+                    && bot.getLocation().distance(refuge) <= 6.5;
+            if (!insideRcRefuge) {
+                navigator.moveToward(bot, refuge, 3.0, movementSpeed(handle.tier()), 2,
+                        CompanionNavigator.NavPriority.CRITICAL);
+                if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
+                    aimAndShoot(handle, bot, gp, view, visibleTarget, now);
+                }
+                handle.setLastAction("eco blob retreat (30s)");
+                return;
+            }
+            // Already safely inside Roller Coaster refuge: shoot any valid non-protected threat in LOS,
+            // otherwise hold position watching the Roller Coaster doorway toward Park Entrance.
+            if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
+                navigator.brake(bot);
+                aimAndShoot(handle, bot, gp, view, visibleTarget, now);
+                handle.setLastAction("eco refuge defend");
+                return;
+            }
+            if (!hasAnyThreatWithinEdge(bot, view, 4.0)) {
+                navigator.brake(bot);
+                final Location rcDoorway = new Location(bot.getWorld(), -14.5, 72.0, 21.5);
+                final float doorYaw = yawToward(bot.getEyeLocation(), rcDoorway);
+                smoothTurnToAngles(bot, doorYaw, 0.0f, 10.0f);
+                handle.setLastAction(giantLiveOrWarn ? "rc watch doorway (giant)" : "rc eco shelter (30s)");
+                return;
+            }
+        }
+
         // 2b. Pending Lucky Chest reward claim (ONLY for the exact owner who rolled this chest!
         //     NEVER abandon our own rolled Zapper even if Spree just ended, NEVER run across
         //     the map for someone else's roll, and NEVER claim garbage like Flamethrower / Puncher!)
@@ -1234,7 +1290,6 @@ public final class CompanionBrain {
         }
 
         // 5. Safe Power-Up observation & memory-backed pickup (blocked during 9s Giant spawn warning!)
-        final boolean giantWarningNow = isGiantWarningActive(view, round, now);
         if (handle.has(CompanionAbility.PICKUP_POWERUPS) && round < 35) {
             observeVisiblePowerUps(handle, bot, now);
         }
@@ -1276,8 +1331,6 @@ public final class CompanionBrain {
 
         // 5b. Active 9s Giant spawn warning evacuation (EXTREME / HIGH only — MID & LOW don't know Giant spawns!):
         //     sprint clear of Giant spawn points BEFORE economy shopping!
-        final boolean knowsArenaSpots = handle.tier() == CompanionTier.EXTREME
-                || handle.tier() == CompanionTier.HIGH;
         if (knowsArenaSpots && giantWarningNow && shouldAvoidGiantSpawns(view, round)
                 && isNearAnyGiantSpawn(bot.getLocation(), view, 12.5)) {
             final Location safeAnchor = new Location(bot.getWorld(),
@@ -1289,6 +1342,20 @@ public final class CompanionBrain {
             }
             handle.setLastAction("evacuate giant warning");
             return;
+        }
+        // 5c. Grandmaster (EXTREME) Giant Warning Pre-Aim (PRIORITIZED ABOVE normal shopping/economy!):
+        // When the 9s Giant spawn warning sounds on non-booth rounds, each EXTREME bot holds
+        // its Zapper and pre-aims one of the 3 Giant spawn points (non-repeating!) unless a Giant is
+        // already visible to shoot or a close melee threat (< 3.5m) requires immediate self-defense.
+        if (handle.tier() == CompanionTier.EXTREME && giantWarningNow
+                && !boothRound && !survivalThreatened
+                && shouldAvoidGiantSpawns(view, round)
+                && (visibleTarget == null
+                || (visibleTarget.getType() != EntityType.GIANT && edgeDistance(bot, visibleTarget) > 3.5))) {
+            if (tryPreAimGiantSpawnWithZapper(handle, bot, view, round, now)) {
+                handle.setLastAction("pre-aim giant spawn");
+                return;
+            }
         }
 
         // 6. Strict sequential AiPlan Economy Progression (hard stage gates prevent stage fighting)
@@ -1326,27 +1393,12 @@ public final class CompanionBrain {
             handle.setLastAction(giantWarningNow ? "evacuate giant warning" : "evacuate giant spawn");
             return;
         }
-        // 6a-giant-preaim. Grandmaster (EXTREME) Giant Warning Pre-Aim:
-        // When the 9s Giant spawn warning sounds on non-booth rounds, each EXTREME bot holds
-        // its Zapper and pre-aims one of the 3 Giant spawn points (non-repeating!) when safe.
-        if (handle.tier() == CompanionTier.EXTREME && giantWarningNow
-                && !boothRound && !survivalThreatened
-                && shouldAvoidGiantSpawns(view, round)
-                && (visibleTarget == null
-                || (visibleTarget.getType() != EntityType.GIANT && edgeDistance(bot, visibleTarget) > 7.5))) {
-            if (tryPreAimGiantSpawnWithZapper(handle, bot, view, round, now)) {
-                handle.setLastAction("pre-aim giant spawn");
-                return;
-            }
-        }
         // When Blobs flood Park Entrance center & Roller Coaster is open, prefer the Roller Coaster refuge
         // (-24, 71, 31 near chest; or -24, 71, 25 awning if a Giant is live) instead of getting boxed in center!
+        // Mega Blob / Mega Magma rounds (R25, R35, R56, R57) do NOT retreat into Roller Coaster safe spot.
         // LOW (Trainee) bots do NOT know the Roller Coaster Blob refuge strategy and never retreat there.
         // Do NOT stay trapped in refuge if no target has been seen for >= 5s and <= 6 stragglers remain (e.g. wall-stuck Blob).
-        final boolean stuckStragglerHunt = visibleTarget == null
-                && view.remainingZombies() > 0 && view.remainingZombies() <= 6
-                && (now - handle.lastSawTargetAtMillis()) >= 5_000L;
-        if (knowsArenaSpots && coasterOpenNow && centerFlooded && !stuckStragglerHunt) {
+        if (knowsArenaSpots && coasterOpenNow && centerFlooded && !stuckStragglerHunt && !isMegaBlobRound(round)) {
             final boolean giantLive = hasAnyLiveGiant(view);
             final Location refuge = giantLive
                     ? new Location(bot.getWorld(), RC_GIANT_AWNING_X, RC_GIANT_AWNING_Y, RC_GIANT_AWNING_Z)
@@ -5081,12 +5133,25 @@ public final class CompanionBrain {
                 candidates.add(i);
             }
             java.util.Collections.shuffle(candidates, ThreadLocalRandom.current());
-            assignedIdx = candidates.get(0);
+            assignedIdx = -1;
+            // Prefer an unassigned spawn point that actually has line-of-sight from the bot's position
             for (final int idx : candidates) {
-                if (!taken.contains(idx)) {
+                if (!taken.contains(idx) && hasBlockLineOfSight(bot.getEyeLocation(),
+                        spawns.get(idx).clone().add(0.0, 3.2, 0.0))) {
                     assignedIdx = idx;
                     break;
                 }
+            }
+            if (assignedIdx < 0) {
+                for (final int idx : candidates) {
+                    if (!taken.contains(idx)) {
+                        assignedIdx = idx;
+                        break;
+                    }
+                }
+            }
+            if (assignedIdx < 0) {
+                assignedIdx = candidates.get(0);
             }
             giantPreAimAssignments.put(bot.getUniqueId(), assignedIdx);
         }
@@ -5132,8 +5197,25 @@ public final class CompanionBrain {
                 assignedIdx = (assignedIdx + (step == 0 ? 1 : step)) % spawns.size();
             }
         }
-        final Location spawnLoc = spawns.get(assignedIdx);
-        final Location aimPoint = spawnLoc.clone().add(0.0, 3.2, 0.0);
+        Location spawnLoc = spawns.get(assignedIdx);
+        Location aimPoint = spawnLoc.clone().add(0.0, 3.2, 0.0);
+        if (!hasBlockLineOfSight(bot.getEyeLocation(), aimPoint)) {
+            int visibleFallback = -1;
+            for (int i = 0; i < spawns.size(); i++) {
+                if (i != assignedIdx && hasBlockLineOfSight(bot.getEyeLocation(),
+                        spawns.get(i).clone().add(0.0, 3.2, 0.0))) {
+                    visibleFallback = i;
+                    break;
+                }
+            }
+            if (visibleFallback < 0) {
+                return false;
+            }
+            assignedIdx = visibleFallback;
+            giantPreAimAssignments.put(bot.getUniqueId(), assignedIdx);
+            spawnLoc = spawns.get(assignedIdx);
+            aimPoint = spawnLoc.clone().add(0.0, 3.2, 0.0);
+        }
         // Switch hotbar to Zapper (highest-priority burst weapon against Giant spawn!)
         for (int slot = 1; slot <= 3; slot++) {
             final WeaponType w = actions.weaponOf(bot.getInventory().getItem(slot));
@@ -5150,6 +5232,22 @@ public final class CompanionBrain {
                     aimTurnSpeedYaw(handle.tier()), aimTurnSpeedPitch(handle.tier()), 8.0f, 350L);
         }
         return true;
+    }
+
+    private static boolean hasBlockLineOfSight(final Location eye, final Location target) {
+        if (eye == null || target == null || eye.getWorld() == null
+                || !eye.getWorld().equals(target.getWorld())) {
+            return false;
+        }
+        final Vector delta = target.toVector().subtract(eye.toVector());
+        final double dist = delta.length();
+        if (dist < 1.0) {
+            return true;
+        }
+        final org.bukkit.util.RayTraceResult hit = eye.getWorld().rayTraceBlocks(
+                eye, delta.normalize(), Math.max(0.5, dist - 0.85),
+                org.bukkit.FluidCollisionMode.NEVER, true);
+        return hit == null;
     }
 
     private List<Location> collectGiantSpawnLocations(final org.bukkit.World world, final GameView view) {
@@ -7737,6 +7835,18 @@ public final class CompanionBrain {
      * EXTREME &amp; HIGH always know; MID only obeys if a Grandmaster sent an "eco" callout
      * in chat this round (Elites don't call out!); LOW never obeys.
      */
+    /** True on the 11 standard Blob/Magma Grow Eco rounds (excludes Mega Blob / Mega Magma rounds). */
+    private static boolean isEcoGrowBlobRound(final int round) {
+        return round == 18 || round == 23 || round == 26
+                || round == 29 || round == 31 || round == 33 || round == 34
+                || round == 39 || round == 43 || round == 47 || round == 52;
+    }
+
+    /** True on Mega Blob / Mega Magma boss rounds (R25, R35, R56, R57) — no Roller Coaster safe-spot retreat. */
+    private static boolean isMegaBlobRound(final int round) {
+        return round == 25 || round == 35 || round == 56 || round == 57;
+    }
+
     /** True on pre-R40 rounds or explicit R40+ Eco / Mega Eco rounds (R43, R47, R52, R56, R57). */
     private static boolean isExplicitEcoRound(final int round) {
         if (round < 40) {
