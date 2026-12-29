@@ -2751,7 +2751,14 @@ public final class CompanionBrain {
                     && !spreeRollerUuid.equals(spreeDoorOpenerUuid)) {
                 final Location doorStand = doorStandOverride(bot, DOOR_ROLLER_COASTER);
                 if (doorStand != null && !isDestinationBlockedByBlob(doorStand, view)) {
-                    if (bot.getLocation().distance(doorStand) > 2.2) {
+                    final double distDoor = bot.getLocation().distance(doorStand);
+                    // If the pre-staging roller arrives first AND also has >= 1,500G, open immediately!
+                    if (distDoor <= 3.2 && gp.getGold() >= DOOR_ROLLER_COASTER_COST
+                            && handle.has(CompanionAbility.OPEN_DOORS)) {
+                        spreeDoorOpenerUuid = bot.getUniqueId();
+                        return approachAndOpenDoorSprintJump(handle, bot, view, DOOR_ROLLER_COASTER);
+                    }
+                    if (distDoor > 2.2) {
                         navigator.clearAimLock(bot);
                         navigator.moveTowardSprintJump(bot, doorStand, 1.2, movementSpeed(handle.tier()), 0);
                     } else {
@@ -4293,12 +4300,23 @@ public final class CompanionBrain {
 
         // 1. Door opener & single Lucky Chest roller
         if (!coasterOpen) {
-            BotEcon opener = null;
+            final Location rcDoorPos = view.world() != null
+                    ? new Location(view.world(), -11.5, 71.0, 21.5) : null;
+            // Collect all bots that can afford to open Roller Coaster (>= 1,500G)
+            final List<BotEcon> canOpen = new java.util.ArrayList<>();
             for (final BotEcon be : alive) {
                 if (be.gold >= DOOR_ROLLER_COASTER_COST && be.handle.has(CompanionAbility.OPEN_DOORS)) {
-                    opener = be;
-                    break;
+                    canOpen.add(be);
                 }
+            }
+            BotEcon opener = null;
+            if (!canOpen.isEmpty()) {
+                if (rcDoorPos != null && canOpen.size() >= 2) {
+                    // When multiple bots can afford the door, pick the one CLOSEST to the doorway!
+                    canOpen.sort(Comparator.comparingDouble(be ->
+                            be.bot.getLocation().distanceSquared(rcDoorPos)));
+                }
+                opener = canOpen.get(0);
             }
             if (opener != null) {
                 spreeDoorOpenerUuid = opener.id;
@@ -4310,8 +4328,13 @@ public final class CompanionBrain {
                         break;
                     }
                 }
-                if (opener.wantsChest && opener.gold >= 1_800L
-                        && (secondRoller == null || openerLeftover >= secondRoller.gold)) {
+                // If the closest bot that can open the door ALSO has enough gold to roll (>= 1,800G,
+                // or >= 1,600G when both bots were rich enough to open), let it open AND roll solo
+                // so the farther bot immediately abandons the rush instead of wasting time!
+                final boolean bothRichEnoughToOpen = canOpen.size() >= 2 && opener.wantsChest && openerLeftover >= 100L;
+                if (bothRichEnoughToOpen
+                        || (opener.wantsChest && opener.gold >= 1_800L
+                        && (secondRoller == null || openerLeftover >= secondRoller.gold))) {
                     spreeRollerUuid = opener.id;
                 } else if (secondRoller != null) {
                     spreeRollerUuid = secondRoller.id;
