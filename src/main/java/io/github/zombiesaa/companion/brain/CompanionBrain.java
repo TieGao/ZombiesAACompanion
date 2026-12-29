@@ -1055,31 +1055,26 @@ public final class CompanionBrain {
             if (!closeMeleeDanger) {
                 final Location botLoc = bot.getLocation();
                 final boolean ownWindowBroken = handle.has(CompanionAbility.REPAIR_WINDOWS)
+                        && visibleTarget == null
+                        && selfHealthRatio >= 0.75
                         && view.session() != null
                         && view.session().getBrokenBoards(post.windowId) > 0
-                        && nearestThreatAny(bot, view, 4.2) == null;
+                        && nearestThreatAny(bot, view, 8.5) == null;
                 final WindowDefinition postWin = ownWindowBroken ? findWindowById(view, post.windowId) : null;
-                if (postWin != null) {
+                if (postWin != null && !hasThreatNear(view, blockCenter(bot, postWin.trigger()), 7.5)) {
                     final Location winTarget = blockCenter(bot, postWin.trigger());
                     final double distToWin = Math.hypot(
                             botLoc.getX() - winTarget.getX(), botLoc.getZ() - winTarget.getZ());
-                    if (distToWin > 1.45) {
+                    if (distToWin > 1.35) {
                         navigator.moveToward(bot, winTarget, 0.60, movementSpeed(handle.tier()), 0,
                                 CompanionNavigator.NavPriority.COMBAT);
-                        setBotSneaking(bot, passiveReviving || distToWin <= 1.95);
-                        if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
-                            aimAndShoot(handle, bot, gp, view, visibleTarget, now);
-                        }
+                        setBotSneaking(bot, passiveReviving);
                         handle.setLastAction("repair post " + post.label);
                         return;
                     }
                     navigator.brake(bot);
                     setBotSneaking(bot, true);
-                    if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
-                        aimAndShoot(handle, bot, gp, view, visibleTarget, now);
-                    } else {
-                        smoothTurnToAngles(bot, post.yaw, post.pitch, 10.0f);
-                    }
+                    smoothTurnToAngles(bot, post.yaw, post.pitch, 10.0f);
                     handle.setLastAction("repair post " + post.label);
                     return;
                 }
@@ -1189,12 +1184,20 @@ public final class CompanionBrain {
             }
         }
 
-        // 7a. Idle Window Repair (R5+ or whenever safe with no visible target / close threat):
-        //     Sneak-repair broken Park Entrance windows instead of standing around between waves!
-        final WindowDefinition idleWindow = handle.has(CompanionAbility.REPAIR_WINDOWS)
+        // 7a. Idle Window Repair (ONLY when truly idle & completely safe — never risk dying for a board!):
+        //     Requires: healthy (>= 75% HP), no visible target, zero zombies within 11m of bot,
+        //     zero zombies within 9m of the target window, and either <= 3 live zombies or >= 1.5s unseen!
+        final long idleUnseenMs = handle.lastSawTargetAtMillis() == 0L
+                ? 2_000L : (now - handle.lastSawTargetAtMillis());
+        final boolean trulyIdleForRepair = handle.has(CompanionAbility.REPAIR_WINDOWS)
                 && !boothRound && !giantWarningNow && !centerFlooded
-                && nearestThreatAny(bot, view, 6.5) == null
+                && !survivalThreatened
+                && selfHealthRatio >= 0.75
+                && visibleTarget == null
+                && nearestThreatAny(bot, view, 11.0) == null
                 && !navigator.hasActiveDodge(bot)
+                && (view.liveZombies().size() <= 3 || idleUnseenMs >= 1_500L);
+        final WindowDefinition idleWindow = trulyIdleForRepair
                 ? selectBrokenWindow(handle, bot, view, now) : null;
         if (idleWindow != null) {
             final Location target = blockCenter(bot, idleWindow.trigger());
@@ -1203,7 +1206,7 @@ public final class CompanionBrain {
             if (horizDist > 1.35) {
                 navigator.moveToward(bot, target, 0.65, movementSpeed(handle.tier()), 0,
                         CompanionNavigator.NavPriority.IDLE);
-                setBotSneaking(bot, passiveReviving || horizDist <= 1.95);
+                setBotSneaking(bot, passiveReviving);
             } else {
                 navigator.brake(bot);
                 setBotSneaking(bot, true);
@@ -4219,6 +4222,8 @@ public final class CompanionBrain {
                         || "park_entrance".equalsIgnoreCase(w.area()))
                 .filter(w -> !CompanionNavigator.isInOuterArea(w.trigger().centerX(), w.trigger().centerZ()))
                 .filter(w -> bot.getLocation().distanceSquared(blockCenter(bot, w.trigger())) <= 32.0 * 32.0)
+                // Never walk to a window that has any zombie near it (breaking/exiting/camping)!
+                .filter(w -> !hasThreatNear(view, blockCenter(bot, w.trigger()), 9.0))
                 .sorted(Comparator.comparingDouble(w ->
                         bot.getLocation().distanceSquared(blockCenter(bot, w.trigger()))))
                 .toList();
