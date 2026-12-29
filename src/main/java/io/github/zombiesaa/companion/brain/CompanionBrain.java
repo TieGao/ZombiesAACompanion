@@ -1512,7 +1512,7 @@ public final class CompanionBrain {
                     }
                 } else {
                     final Location curLoc = bot.getLocation();
-                    if (!centerFlooded && CompanionNavigator.isInOuterArea(curLoc.getX(), curLoc.getZ())) {
+                    if (!centerFlooded && isOutsideParkEntrance(view, curLoc)) {
                         navigator.moveToward(bot, new Location(bot.getWorld(),
                                         ARENA_CENTER_X, 71.0, ARENA_CENTER_Z),
                                 5.5, movementSpeed(handle, now) * 0.92, 2,
@@ -1578,7 +1578,7 @@ public final class CompanionBrain {
         // Never linger/patrol inside the 3 outer areas (Roller Coaster / Ferris Wheel / Bumper Cars):
         // return to Park Entrance arena center (0, 72, 12) once shopping/upgrading is done
         // (unless Park Entrance center is flooded with Blobs and we are sheltering in Roller Coaster!).
-        if (!centerFlooded && CompanionNavigator.isInOuterArea(bot.getLocation().getX(), bot.getLocation().getZ())) {
+        if (!centerFlooded && isOutsideParkEntrance(view, bot.getLocation())) {
             navigator.moveToward(bot, new Location(bot.getWorld(), ARENA_CENTER_X, 71.0, ARENA_CENTER_Z),
                     5.5, movementSpeed(handle, now) * 0.92, 2,
                     CompanionNavigator.NavPriority.IDLE);
@@ -6105,56 +6105,79 @@ public final class CompanionBrain {
         ServerPlayerInput.syncLook(bot, currentYaw + step, 0.0f);
     }
 
+    /**
+     * True when {@code loc} is outside Park Entrance (in Bumper Cars, Roller Coaster, or Ferris Wheel),
+     * combining {@link CompanionNavigator#isInOuterArea} with the map's exact {@code areaNameAt} check
+     * so bots never linger in Bumper Cars / Roller Coaster / Ferris Wheel after buying perks or armor.
+     */
+    private static boolean isOutsideParkEntrance(final GameView view, final Location loc) {
+        if (loc == null) {
+            return false;
+        }
+        if (CompanionNavigator.isInOuterArea(loc.getX(), loc.getZ())) {
+            return true;
+        }
+        if (view != null && view.map() != null) {
+            final String area = view.map().areaNameAt(loc.getX(), loc.getZ(), "en");
+            if (area != null && !area.isBlank() && !"Park Entrance".equalsIgnoreCase(area.trim())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** True when the bot has an unobstructed block line-of-sight to {@code target}. */
+    private static boolean hasWindowSightline(final Player bot, final Location target) {
+        if (bot == null || target == null || !bot.getWorld().equals(target.getWorld())) {
+            return false;
+        }
+        final Location eye = bot.getEyeLocation();
+        final Vector delta = target.toVector().subtract(eye.toVector());
+        final double dist = delta.length();
+        if (dist < 1.5) {
+            return true;
+        }
+        final org.bukkit.util.RayTraceResult hit = bot.getWorld().rayTraceBlocks(
+                eye, delta.normalize(), Math.max(0.5, dist - 0.85), org.bukkit.FluidCollisionMode.NEVER, true);
+        return hit == null;
+    }
+
     private float pickPurposefulYaw(final Player bot, final GameView view, final float fallbackYaw) {
         final Location eye = bot.getEyeLocation();
         final Location arenaCenter = new Location(bot.getWorld(), ARENA_CENTER_X, ARENA_CENTER_Y, ARENA_CENTER_Z);
         final double distToCenter = Math.hypot(eye.getX() - ARENA_CENTER_X, eye.getZ() - ARENA_CENTER_Z);
         final float centerYaw = yawToward(eye, arenaCenter);
+        final boolean centerOpen = isSightlineOpen(bot, centerYaw, 4.0);
 
-        // When standing near the central flowerbed (<= 8.5m from 0, 72, 12), look OUTWARD across
-        // the Park Entrance perimeter windows & doorway approaches (sweeping for zombies & Power-Ups!)
-        // instead of staring inward at the empty flowerbed with backs turned to the perimeter!
-        // When standing further out (> 8.5m), face INWARD across (0, 72, 12) to cover the whole plaza.
-        if (distToCenter <= 8.5) {
-            if (view.map() != null && !view.map().windows().isEmpty()) {
-                final List<WindowDefinition> parkWindows = view.map().windows().stream()
-                        .filter(w -> w.area() == null || w.area().isBlank()
-                                || "park_entrance".equalsIgnoreCase(w.area()))
-                        .filter(w -> !CompanionNavigator.isInOuterArea(w.trigger().centerX(), w.trigger().centerZ()))
-                        .toList();
-                if (!parkWindows.isEmpty()) {
-                    final WindowDefinition w = parkWindows.get(ThreadLocalRandom.current().nextInt(parkWindows.size()));
-                    final float wy = yawToward(eye, blockCenter(bot, w.trigger()));
-                    if (isSightlineOpen(bot, wy, 4.0)) {
-                        return wy;
-                    }
+        // Collect ONLY Park Entrance windows that are actually visible in line-of-sight (never occluded
+        // behind walls/pillars and never windows belonging to Roller Coaster / Ferris Wheel / Bumper Cars!).
+        final List<WindowDefinition> visibleParkWindows = new java.util.ArrayList<>();
+        if (view.map() != null && !view.map().windows().isEmpty()) {
+            for (final WindowDefinition w : view.map().windows()) {
+                final String area = w.area();
+                final boolean inParkArea = (area != null && !area.isBlank())
+                        ? ("park_entrance".equalsIgnoreCase(area) || "Park Entrance".equalsIgnoreCase(area))
+                        : (w.trigger().centerX() >= -14.0 && w.trigger().centerX() <= 14.0
+                        && w.trigger().centerZ() >= -14.0 && w.trigger().centerZ() <= 26.0);
+                if (!inParkArea || CompanionNavigator.isInOuterArea(w.trigger().centerX(), w.trigger().centerZ())) {
+                    continue;
                 }
-            }
-            // Outward sweep opposite centerYaw (with +/- 60 deg variation)
-            final float outward = centerYaw + 180.0f + (ThreadLocalRandom.current().nextInt(3) - 1) * 60.0f;
-            if (isSightlineOpen(bot, outward, 4.0)) {
-                return outward;
+                final Location winLoc = blockCenter(bot, w.trigger()).add(0.0, 1.0, 0.0);
+                if (eye.distanceSquared(winLoc) <= 24.0 * 24.0 && hasWindowSightline(bot, winLoc)) {
+                    visibleParkWindows.add(w);
+                }
             }
         }
 
-        final boolean centerOpen = isSightlineOpen(bot, centerYaw, 4.0);
-        if (centerOpen && ThreadLocalRandom.current().nextInt(3) != 0) {
+        // Standard Grandmaster watch pattern:
+        // - Outside the central flowerbed (> 5.0m): ~65% watch arena center, ~35% glance at a visible Park window.
+        // - Right on the central flowerbed (<= 5.0m): glance between truly visible Park Entrance windows.
+        if (distToCenter > 5.0 && centerOpen && (visibleParkWindows.isEmpty() || ThreadLocalRandom.current().nextInt(3) != 0)) {
             return centerYaw;
         }
-        if (view.map() != null && !view.map().windows().isEmpty()) {
-            final List<WindowDefinition> nearby = view.map().windows().stream()
-                    .filter(w -> w.area() == null || w.area().isBlank()
-                            || "park_entrance".equalsIgnoreCase(w.area()))
-                    .filter(w -> !CompanionNavigator.isInOuterArea(w.trigger().centerX(), w.trigger().centerZ()))
-                    .filter(w -> bot.getLocation().distanceSquared(blockCenter(bot, w.trigger())) <= 22.0 * 22.0)
-                    .toList();
-            if (!nearby.isEmpty()) {
-                final WindowDefinition w = nearby.get(ThreadLocalRandom.current().nextInt(nearby.size()));
-                final float wy = yawToward(eye, blockCenter(bot, w.trigger()));
-                if (isSightlineOpen(bot, wy, 4.0)) {
-                    return wy;
-                }
-            }
+        if (!visibleParkWindows.isEmpty()) {
+            final WindowDefinition w = visibleParkWindows.get(ThreadLocalRandom.current().nextInt(visibleParkWindows.size()));
+            return yawToward(eye, blockCenter(bot, w.trigger()));
         }
         if (centerOpen) {
             return centerYaw;
