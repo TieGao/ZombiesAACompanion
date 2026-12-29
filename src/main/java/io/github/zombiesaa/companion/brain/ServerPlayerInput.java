@@ -116,10 +116,15 @@ public final class ServerPlayerInput {
     private static final Method CALC_ANIM = findMethod(LIVING_CLASS, "calculateEntityAnimation", boolean.class);
     private static final Method DETECT_EQUIPMENT = findMethod(LIVING_CLASS, "detectEquipmentUpdates");
     private static final Method GET_ABILITIES = findMethod(PLAYER_CLASS, "getAbilities");
-    private static final Field SERVER_PLAYER_LANGUAGE = findField(
-            findClass("net.minecraft.server.level.ServerPlayer"), "language");
-    private static final Field SERVER_PLAYER_ADVENTURE_LOCALE = findField(
-            findClass("net.minecraft.server.level.ServerPlayer"), "adventure$locale");
+    private static final Class<?> SERVER_PLAYER_CLASS = findClass("net.minecraft.server.level.ServerPlayer");
+    private static final Class<?> GAME_PACKET_LISTENER_CLASS = findClass("net.minecraft.server.network.ServerGamePacketListenerImpl");
+    private static final Method IS_CHANGING_DIMENSION = findMethod(SERVER_PLAYER_CLASS, "isChangingDimension");
+    private static final Method HAS_CHANGED_DIMENSION = findMethod(SERVER_PLAYER_CLASS, "hasChangedDimension");
+    private static final Field SERVER_PLAYER_CONNECTION = findField(SERVER_PLAYER_CLASS, "connection");
+    private static final Method HAS_CLIENT_LOADED = findMethod(GAME_PACKET_LISTENER_CLASS, "hasClientLoaded");
+    private static final Method MARK_CLIENT_LOADED = findMethod(GAME_PACKET_LISTENER_CLASS, "markClientLoaded");
+    private static final Field SERVER_PLAYER_LANGUAGE = findField(SERVER_PLAYER_CLASS, "language");
+    private static final Field SERVER_PLAYER_ADVENTURE_LOCALE = findField(SERVER_PLAYER_CLASS, "adventure$locale");
 
     private static final Field HORIZONTAL_COLLISION = findField(ENTITY_CLASS, "horizontalCollision");
     private static final Field VERTICAL_COLLISION = findField(ENTITY_CLASS, "verticalCollision");
@@ -129,6 +134,7 @@ public final class ServerPlayerInput {
 
     private static final Field ABILITY_MAYFLY = findField(findClass("net.minecraft.world.entity.player.Abilities"), "mayfly");
     private static final Field ABILITY_FLYING = findField(findClass("net.minecraft.world.entity.player.Abilities"), "flying");
+    private static final Field ABILITY_INVULNERABLE = findField(findClass("net.minecraft.world.entity.player.Abilities"), "invulnerable");
 
     private static volatile boolean loggedFallback;
 
@@ -167,6 +173,7 @@ public final class ServerPlayerInput {
                 SET_NO_GRAVITY.invoke(handle, false);
             }
             disableFlightAbilities(handle);
+            clearCrossDimensionInvulnerability(handle);
             setFloatField(ZZA, handle, 0.0f);
             setFloatField(XXA, handle, 0.0f);
             setFloatField(YYA, handle, 0.0f);
@@ -603,6 +610,32 @@ public final class ServerPlayerInput {
         }
         if (ABILITY_FLYING != null && ABILITY_FLYING.getBoolean(abilities)) {
             ABILITY_FLYING.setBoolean(abilities, false);
+        }
+        if (ABILITY_INVULNERABLE != null && ABILITY_INVULNERABLE.getBoolean(abilities)) {
+            ABILITY_INVULNERABLE.setBoolean(abilities, false);
+        }
+    }
+
+    /**
+     * Clears the permanent cross-dimension teleport invulnerability that Paper/NMS sets on
+     * fake {@code ServerPlayer}s when teleported from Mainlobby into an arena world
+     * ({@code isChangingDimension == true} and {@code connection.hasClientLoaded() == false}
+     * because an {@code EmbeddedChannel} bot never sends the client load/teleport ACK packets,
+     * causing {@code ServerPlayer.isInvulnerableTo} to block all zombie damage, /damage, and /kill!).
+     */
+    private static void clearCrossDimensionInvulnerability(final Object handle) {
+        try {
+            if (IS_CHANGING_DIMENSION != null && HAS_CHANGED_DIMENSION != null
+                    && Boolean.TRUE.equals(IS_CHANGING_DIMENSION.invoke(handle))) {
+                HAS_CHANGED_DIMENSION.invoke(handle);
+            }
+            if (SERVER_PLAYER_CONNECTION != null && HAS_CLIENT_LOADED != null && MARK_CLIENT_LOADED != null) {
+                final Object conn = SERVER_PLAYER_CONNECTION.get(handle);
+                if (conn != null && Boolean.FALSE.equals(HAS_CLIENT_LOADED.invoke(conn))) {
+                    MARK_CLIENT_LOADED.invoke(conn);
+                }
+            }
+        } catch (final Throwable ignored) {
         }
     }
 
