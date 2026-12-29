@@ -2684,12 +2684,18 @@ public final class CompanionBrain {
                                      final LivingEntity threat, final boolean shoppingSpree,
                                      final boolean isDoorFundCarrier,
                                      final boolean yieldingForDoorFund) {
-        if (!handle.has(CompanionAbility.ECONOMY) || now < handle.nextShopAtMillis()
-                || shoppingSpree) {
+        if (!handle.has(CompanionAbility.ECONOMY) || shoppingSpree) {
             return false;
         }
         final boolean veryCloseThreat = hasAnyThreatWithinEdge(bot, view, 3.0)
                 || (threat != null && threat.getLocation().distanceSquared(bot.getLocation()) < 10.24);
+        final boolean onShopCooldown = now < handle.nextShopAtMillis();
+        final Location perkVendingStand = new Location(bot.getWorld(), 15.5, 71.0, -6.5);
+        final boolean waitingAtPerkVending = onShopCooldown && !veryCloseThreat
+                && bot.getLocation().distanceSquared(perkVendingStand) <= 3.5 * 3.5;
+        if (onShopCooldown && !waitingAtPerkVending) {
+            return false;
+        }
         final long gold = gp.getGold();
         final int round = view == null ? 0 : view.round();
         final boolean coasterOpen = isDoorOpen(view, DOOR_ROLLER_COASTER);
@@ -3589,7 +3595,7 @@ public final class CompanionBrain {
                                         final ComponentDefinition component,
                                         final String action, final long now,
                                         final int requiredHotbarSlot) {
-        if (isDestinationBlockedByBlob(standPos, view)) {
+        if (now < handle.nextShopAtMillis() || isDestinationBlockedByBlob(standPos, view)) {
             return false;
         }
         if (bot.getLocation().distance(standPos) > 2.8) {
@@ -3630,6 +3636,13 @@ public final class CompanionBrain {
             handle.setLastAction("go perk " + perk.getId());
             return true;
         }
+        // If already standing at the Perk Vending during the brief multi-tier cooldown,
+        // hold position in place until all affordable perk tiers finish upgrading (no center yo-yo)!
+        if (now < handle.nextShopAtMillis()) {
+            navigator.brake(bot);
+            handle.setLastAction("wait perk " + perk.getId());
+            return true;
+        }
         faceTarget(bot, blockCenter(bot, vending.trigger()));
         actions.useComponent(bot, vending.id());
         final int rawSlot = switch (perk) {
@@ -3653,7 +3666,7 @@ public final class CompanionBrain {
         }
         ServerPlayerInput.syncEquipment(bot);
         navigator.brake(bot);
-        handle.setNextShopAtMillis(now + 1_200L);
+        handle.setNextShopAtMillis(now + 450L);
         handle.setLastAction("buy perk " + perk.getId());
         return true;
     }
@@ -3669,6 +3682,9 @@ public final class CompanionBrain {
     private boolean approachAndUse(final CompanionHandle handle, final Player bot,
                                    final ComponentDefinition component, final String action,
                                    final long now) {
+        if (now < handle.nextShopAtMillis()) {
+            return false;
+        }
         final Location target = blockCenter(bot, component.trigger());
         if (bot.getLocation().distance(target) > SHOP_INTERACT_RANGE) {
             navigator.moveToward(bot, target, 2.5, movementSpeed(handle.tier()), 2);
