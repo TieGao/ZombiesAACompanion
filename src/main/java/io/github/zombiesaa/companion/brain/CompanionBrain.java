@@ -201,7 +201,7 @@ public final class CompanionBrain {
     private static final float GIANT_DPS_PITCH = -16.05f;
     private static final double PASSIVE_REVIVE_RADIUS = 2.9;
     private static final double HANDS_FREE_REVIVE_REACH = 3.6;
-    private static final long HANDS_FREE_REVIVE_LEASE_MILLIS = 2_000L;
+    private static final long HANDS_FREE_REVIVE_LEASE_MILLIS = 2_600L;
 
     // Parity constants from ThreatUtils / SmartHandler / GiantWarningSequence
     private static final long GIANT_WARNING_LEAD_MILLIS = 9_000L;
@@ -243,6 +243,7 @@ public final class CompanionBrain {
     private long recentChestOpenAtMillis;
     private UUID recentChestOpenerUuid;
     private UUID trackedSessionId;
+    private Boolean handsFreeReviveSupported;
     private UUID doorFundCarrierUuid;
     private String doorFundCarrierName;
     private UUID spreeDoorOpenerUuid;
@@ -467,6 +468,7 @@ public final class CompanionBrain {
         recentChestOpenAtMillis = 0L;
         recentChestOpenerUuid = null;
         trackedSessionId = null;
+        handsFreeReviveSupported = null;
         doorFundCarrierUuid = null;
         doorFundCarrierName = null;
         spreeDoorOpenerUuid = null;
@@ -4401,11 +4403,11 @@ public final class CompanionBrain {
                 return false;
             }
             if (bot.getLocation().distance(stand) > 2.8) {
-                if (spreeNow) {
+                if (spreeNow || handle.tier() == CompanionTier.EXTREME) {
                     navigator.clearAimLock(bot);
-                    navigator.moveTowardSprintJump(bot, stand, 0.8, movementSpeed(handle.tier()), 0);
+                    navigator.moveTowardSprintJump(bot, stand, 0.8, movementSpeed(handle, now), 0);
                 } else {
-                    navigator.moveToward(bot, stand, 0.8, movementSpeed(handle.tier()), 0);
+                    navigator.moveToward(bot, stand, 0.8, movementSpeed(handle, now), 0);
                 }
                 handle.setLastAction("go discard chest");
                 return true;
@@ -4432,11 +4434,11 @@ public final class CompanionBrain {
             return true;
         }
         if (bot.getLocation().distance(stand) > 2.8) {
-            if (spreeNow) {
+            if (spreeNow || handle.tier() == CompanionTier.EXTREME) {
                 navigator.clearAimLock(bot);
-                navigator.moveTowardSprintJump(bot, stand, 0.8, movementSpeed(handle.tier()), 0);
+                navigator.moveTowardSprintJump(bot, stand, 0.8, movementSpeed(handle, now), 0);
             } else {
-                navigator.moveToward(bot, stand, 0.8, movementSpeed(handle.tier()), 0);
+                navigator.moveToward(bot, stand, 0.8, movementSpeed(handle, now), 0);
                 if (threat != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
                     aimAndShoot(handle, bot, gp, view, threat, now);
                 }
@@ -4829,7 +4831,7 @@ public final class CompanionBrain {
      */
     private boolean tryHandsFreeHitboxRevive(final CompanionHandle handle, final Player bot,
                                              final Player downed, final long now) {
-        if (downed == null) {
+        if (downed == null || Boolean.FALSE.equals(handsFreeReviveSupported)) {
             return false;
         }
         final BotReservation existing = handsFreeRevivesByTarget.get(downed.getUniqueId());
@@ -4846,16 +4848,19 @@ public final class CompanionBrain {
                 && bot.getLocation().distanceSquared(corpse.getLocation()) > HANDS_FREE_REVIVE_REACH * HANDS_FREE_REVIVE_REACH) {
             return false;
         }
-        swingAndFace(bot, hitboxCenter);
         final org.bukkit.event.player.PlayerInteractEntityEvent interactEvent =
                 new org.bukkit.event.player.PlayerInteractEntityEvent(
                         bot, corpse, org.bukkit.inventory.EquipmentSlot.HAND);
         Bukkit.getPluginManager().callEvent(interactEvent);
-        // Only lease hands-free revive if the server actually handled (cancelled) the corpse hit!
-        // On older ZombiesAA builds without hands-free corpse revive, fall back cleanly to Shift revive.
+        // Only lease hands-free revive & play one arm swing if the server actually handled the corpse hit!
+        // On older ZombiesAA builds without hands-free corpse revive, remember unsupported for this session
+        // and fall back cleanly to Shift revive without repeatedly swinging at the corpse.
         if (!interactEvent.isCancelled()) {
+            handsFreeReviveSupported = Boolean.FALSE;
             return false;
         }
+        handsFreeReviveSupported = Boolean.TRUE;
+        swingAndFace(bot, hitboxCenter);
         handsFreeRevivesByTarget.put(downed.getUniqueId(),
                 new BotReservation(bot.getUniqueId(), 0.0, now + HANDS_FREE_REVIVE_LEASE_MILLIS));
         activeReviversByTarget.put(downed.getUniqueId(), bot.getUniqueId());

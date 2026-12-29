@@ -115,6 +115,7 @@ public final class ServerPlayerInput {
     private static final Method SET_Y_BODY_ROT = findMethod(ENTITY_CLASS, "setYBodyRot", float.class);
     private static final Method CALC_ANIM = findMethod(LIVING_CLASS, "calculateEntityAnimation", boolean.class);
     private static final Method DETECT_EQUIPMENT = findMethod(LIVING_CLASS, "detectEquipmentUpdates");
+    private static final Method TICK_EFFECTS = findMethod(LIVING_CLASS, "tickEffects");
     private static final Method GET_ABILITIES = findMethod(PLAYER_CLASS, "getAbilities");
     private static final Class<?> SERVER_PLAYER_CLASS = findClass("net.minecraft.server.level.ServerPlayer");
     private static final Class<?> GAME_PACKET_LISTENER_CLASS = findClass("net.minecraft.server.network.ServerGamePacketListenerImpl");
@@ -369,12 +370,46 @@ public final class ServerPlayerInput {
             if (DETECT_EQUIPMENT != null) {
                 DETECT_EQUIPMENT.invoke(handle);
             }
+            // Advance timed potion effects (e.g. 4s post-revive Speed II) so they expire & clear particles normally!
+            tickTimedPotionEffects(player, handle);
 
             final double movedX = player.getLocation().getX() - beforeX;
             final double movedZ = player.getLocation().getZ() - beforeZ;
             return new PhysicsResult(nowOnGround, horizColl, movedX, movedZ);
         } catch (final ReflectiveOperationException error) {
             return fallbackVelocityStep(player, desiredVx, desiredVz, wantJump, sprinting, bodyYaw, updateRotation);
+        }
+    }
+
+    /**
+     * Advances active timed potion effects on a fake {@code ServerPlayer} so buffs like
+     * the 4s post-revive Speed II expire on schedule and clear their particle effects
+     * instead of lingering forever.
+     */
+    private static void tickTimedPotionEffects(final Player player, final Object handle) {
+        if (player == null || player.getActivePotionEffects().isEmpty()) {
+            return;
+        }
+        if (handle != null && TICK_EFFECTS != null) {
+            try {
+                TICK_EFFECTS.invoke(handle);
+                return;
+            } catch (final ReflectiveOperationException ignored) {
+            }
+        }
+        // Pure Bukkit fallback if NMS tickEffects is unavailable
+        for (final org.bukkit.potion.PotionEffect effect : java.util.List.copyOf(player.getActivePotionEffects())) {
+            if (effect.isInfinite()) {
+                continue;
+            }
+            final int nextDuration = effect.getDuration() - 1;
+            if (nextDuration <= 0) {
+                player.removePotionEffect(effect.getType());
+            } else {
+                player.addPotionEffect(new org.bukkit.potion.PotionEffect(
+                        effect.getType(), nextDuration, effect.getAmplifier(),
+                        effect.isAmbient(), effect.hasParticles(), effect.hasIcon()), true);
+            }
         }
     }
 
