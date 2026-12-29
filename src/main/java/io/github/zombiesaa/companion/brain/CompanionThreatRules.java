@@ -337,10 +337,15 @@ final class CompanionThreatRules {
             return false;
         }
         final int round = view == null ? 0 : view.round();
-        // R60+ pure late-game survival & Mega split-chain rounds never farm Blobs.
-        // R40-R59 eco/Blob rounds (e.g. R43 Slime Blobs) STILL protect growing Blobs when no
-        // high-threat boss/swarm is active so bots earn full eco gold before R60!
-        if (round >= 60 || round == 25 || round == 35 || round == 56 || round == 57) {
+        // AA Eco Grow Rounds: R10-R39 (core: 18, 23, 26, 29, 31, 33, 34, 39) + late-game grow
+        // rounds R43, R47, R52 (up through R55; after R52 standard grow rounds end).
+        // Mega split-chain rounds (R25, R35, R56, R57) are never grown.
+        if (round >= 56 || round == 25 || round == 35) {
+            return false;
+        }
+        // In R40-R55, only protect growing Blobs on actual grow rounds (R43, R47, R52) when no
+        // Giants, high-threat mobs, or heavy swarms (> 18 mobs) are active!
+        if (round >= 40 && round != 43 && round != 47 && round != 52) {
             return false;
         }
         // Suspend Blob protection whenever survival threats (Giants, Old Ones, Da Bombs,

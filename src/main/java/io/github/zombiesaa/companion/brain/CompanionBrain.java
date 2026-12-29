@@ -3605,13 +3605,13 @@ public final class CompanionBrain {
                 hitSet.add(other);
             }
 
-            // NEVER waste economy by using Lightning Rod on Blobs (flat 50G + huge damage, whether
-            // growing OR max-size!) unless true near-death emergency (HP <= 35%) or Mega Blob boss.
+            // NEVER waste economy by using Lightning Rod on ANY Slime/Magma Blob (including
+            // Mega Slime / Mega Magma bosses and split children — flat 50G + huge damage wastes
+            // massive gold!) unless true near-death emergency (HP <= 35%).
             if (hpRatio > 0.35) {
                 boolean hitsBlob = false;
                 for (final LivingEntity hit : hitSet) {
-                    if (isProtectedBlob(hit, view, instaKill)
-                            || (isCubeBlob(hit) && hit.getMaxHealth() < 260.0)) {
+                    if (isProtectedBlob(hit, view, instaKill) || isCubeBlob(hit)) {
                         hitsBlob = true;
                         break;
                     }
