@@ -1047,14 +1047,41 @@ public final class CompanionBrain {
                     || nearestThreatAny(bot, view, 3.2) != null;
             if (!closeMeleeDanger) {
                 final Location botLoc = bot.getLocation();
-                final double horizDist = Math.hypot(botLoc.getX() - post.x, botLoc.getZ() - post.z);
-                if (horizDist > 1.35) {
-                    final Location postLoc = new Location(bot.getWorld(), post.x, post.y, post.z);
-                    navigator.moveToward(bot, postLoc, 0.70, movementSpeed(handle.tier()), 0,
-                            CompanionNavigator.NavPriority.COMBAT);
-                    if (!passiveReviving) {
-                        actions.setSneaking(bot, false);
+                final boolean ownWindowBroken = handle.has(CompanionAbility.REPAIR_WINDOWS)
+                        && view.session() != null
+                        && view.session().getBrokenBoards(post.windowId) > 0
+                        && nearestThreatAny(bot, view, 4.2) == null;
+                final WindowDefinition postWin = ownWindowBroken ? findWindowById(view, post.windowId) : null;
+                if (postWin != null) {
+                    final Location winTarget = blockCenter(bot, postWin.trigger());
+                    final double distToWin = Math.hypot(
+                            botLoc.getX() - winTarget.getX(), botLoc.getZ() - winTarget.getZ());
+                    if (distToWin > 1.45) {
+                        navigator.moveToward(bot, winTarget, 0.60, movementSpeed(handle.tier()), 0,
+                                CompanionNavigator.NavPriority.COMBAT);
+                        setBotSneaking(bot, passiveReviving || distToWin <= 1.95);
+                        if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
+                            aimAndShoot(handle, bot, gp, view, visibleTarget, now);
+                        }
+                        handle.setLastAction("repair post " + post.label);
+                        return;
                     }
+                    navigator.brake(bot);
+                    setBotSneaking(bot, true);
+                    if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
+                        aimAndShoot(handle, bot, gp, view, visibleTarget, now);
+                    } else {
+                        smoothTurnToAngles(bot, post.yaw, post.pitch, 10.0f);
+                    }
+                    handle.setLastAction("repair post " + post.label);
+                    return;
+                }
+                final double horizDist = Math.hypot(botLoc.getX() - post.x, botLoc.getZ() - post.z);
+                if (horizDist > 0.75) {
+                    final Location postLoc = new Location(bot.getWorld(), post.x, post.y, post.z);
+                    navigator.moveToward(bot, postLoc, 0.45, movementSpeed(handle.tier()), 0,
+                            CompanionNavigator.NavPriority.COMBAT);
+                    setBotSneaking(bot, passiveReviving);
                     if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
                         aimAndShoot(handle, bot, gp, view, visibleTarget, now);
                     }
@@ -1062,19 +1089,13 @@ public final class CompanionBrain {
                     return;
                 }
                 navigator.brake(bot);
-                final boolean canRepairOwnWindow = handle.has(CompanionAbility.REPAIR_WINDOWS)
-                        && view.session() != null
-                        && view.session().getBrokenBoards(post.windowId) > 0
-                        && nearestThreatAny(bot, view, 4.2) == null;
-                actions.setSneaking(bot, passiveReviving || canRepairOwnWindow);
+                setBotSneaking(bot, passiveReviving);
                 if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
                     aimAndShoot(handle, bot, gp, view, visibleTarget, now);
                     handle.setLastAction("hold post " + post.label + " -> " + targetName(visibleTarget));
                 } else {
                     smoothTurnToAngles(bot, post.yaw, post.pitch, 10.0f);
-                    handle.setLastAction(canRepairOwnWindow
-                            ? "repair post " + post.label
-                            : "hold post " + post.label);
+                    handle.setLastAction("hold post " + post.label);
                 }
                 return;
             }
@@ -1173,21 +1194,19 @@ public final class CompanionBrain {
             final Location botLoc = bot.getLocation();
             final double horizDist = Math.hypot(botLoc.getX() - target.getX(), botLoc.getZ() - target.getZ());
             if (horizDist > 1.35) {
-                navigator.moveToward(bot, target, 0.70, movementSpeed(handle.tier()), 0,
+                navigator.moveToward(bot, target, 0.65, movementSpeed(handle.tier()), 0,
                         CompanionNavigator.NavPriority.IDLE);
-                if (!passiveReviving) {
-                    actions.setSneaking(bot, false);
-                }
+                setBotSneaking(bot, passiveReviving || horizDist <= 1.95);
             } else {
                 navigator.brake(bot);
-                actions.setSneaking(bot, true);
+                setBotSneaking(bot, true);
                 humanGlanceScan(handle, bot, view, now);
             }
             handle.setLastAction("repair " + idleWindow.id());
             return;
         }
         if (!passiveReviving) {
-            actions.setSneaking(bot, false);
+            setBotSneaking(bot, false);
         }
 
         // 7. No target currently in FOV: scan around first; only hunt stragglers after
@@ -1234,7 +1253,7 @@ public final class CompanionBrain {
 
         // 8. (Window repair handled in 7a above before idle glance/patrol)
         if (!passiveReviving) {
-            actions.setSneaking(bot, false);
+            setBotSneaking(bot, false);
         }
 
         // 9. Follow owner ONLY if explicitly toggled via @follow (or owner far away > 28 blocks)
@@ -3917,6 +3936,23 @@ public final class CompanionBrain {
             }
         }
         return base;
+    }
+
+    private void setBotSneaking(final Player bot, final boolean sneaking) {
+        actions.setSneaking(bot, sneaking);
+        ServerPlayerInput.syncSneakPose(bot);
+    }
+
+    private static WindowDefinition findWindowById(final GameView view, final String windowId) {
+        if (view == null || view.map() == null || windowId == null) {
+            return null;
+        }
+        for (final WindowDefinition w : view.map().windows()) {
+            if (windowId.equalsIgnoreCase(w.id())) {
+                return w;
+            }
+        }
+        return null;
     }
 
     private OpeningPost assignOpeningPost(final Player bot, final GameView view) {

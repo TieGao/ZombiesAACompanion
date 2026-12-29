@@ -4,6 +4,7 @@ import com.destroystokyo.paper.profile.PlayerProfile;
 import com.destroystokyo.paper.profile.ProfileProperty;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.Pose;
 import org.bukkit.util.Vector;
 
 import java.lang.reflect.Constructor;
@@ -27,6 +28,7 @@ public final class ServerPlayerInput {
     private static final int VANILLA_JUMP_DELAY_TICKS = 10;
     private static final double SPRINT_JUMP_BOOST = 0.15;
     private static final double WALK_SPEED = 0.215;
+    private static final double SNEAK_SPEED = WALK_SPEED * 0.30;
     private static final double USING_ITEM_SPEED = WALK_SPEED * 0.2;
     private static final double GROUND_FRICTION = 0.546;
     private static final double AIR_DRAG = 0.91;
@@ -173,6 +175,8 @@ public final class ServerPlayerInput {
             final boolean onGround = ON_GROUND != null && Boolean.TRUE.equals(ON_GROUND.invoke(handle));
             final boolean inWater = IS_IN_WATER != null && Boolean.TRUE.equals(IS_IN_WATER.invoke(handle));
             final boolean usingItem = player.isHandRaised() || player.isBlocking();
+            final boolean sneaking = player.isSneaking();
+            syncSneakPose(player);
 
             final UUID playerId = player.getUniqueId();
             int jumpDelay = NO_JUMP_DELAY.getOrDefault(playerId, 0);
@@ -189,12 +193,13 @@ public final class ServerPlayerInput {
             final double faceZ = Math.cos(yawRad);
             final double facingMoveDot = rawDesiredLen > 0.001
                     ? (desiredVx * faceX + desiredVz * faceZ) / rawDesiredLen : 0.0;
-            final boolean canSprint = sprinting && !usingItem && !player.isSneaking() && facingMoveDot >= 0.78;
+            final boolean canSprint = sprinting && !usingItem && !sneaking && facingMoveDot >= 0.78;
             double effDesiredVx = desiredVx;
             double effDesiredVz = desiredVz;
             double desiredLen = rawDesiredLen;
-            // Cap speed strictly to vanilla walk (~0.215 b/t) or item-use slow (0.2x = ~0.043 b/t)
-            final double maxAllowedSpeed = usingItem ? USING_ITEM_SPEED : (canSprint ? 0.285 : WALK_SPEED);
+            // Cap speed strictly to vanilla walk (~0.215 b/t), sneak (0.3x = ~0.065 b/t), or item-use (0.2x = ~0.043 b/t)
+            final double maxAllowedSpeed = usingItem ? USING_ITEM_SPEED
+                    : (sneaking ? SNEAK_SPEED : (canSprint ? 0.285 : WALK_SPEED));
             if (desiredLen > maxAllowedSpeed) {
                 final double scale = maxAllowedSpeed / desiredLen;
                 effDesiredVx *= scale;
@@ -205,7 +210,7 @@ public final class ServerPlayerInput {
             // Preserve knockback impulses when recently damaged instead of snapping velocity
             final boolean knockedBack = player.getNoDamageTicks() > 12;
             final double curLen = Math.hypot(vx, vz);
-            if (!onGround && !inWater && !knockedBack && !usingItem && canSprint && desiredLen > 0.05 && curLen > desiredLen * 0.95) {
+            if (!onGround && !inWater && !knockedBack && !usingItem && !sneaking && canSprint && desiredLen > 0.05 && curLen > desiredLen * 0.95) {
                 // Authentic vanilla midair forward sprint-jump glide: carry horizontal momentum with 0.91 drag
                 final double forwardDot = (vx * effDesiredVx + vz * effDesiredVz) / (curLen * desiredLen);
                 if (forwardDot > 0.65) {
@@ -219,10 +224,11 @@ public final class ServerPlayerInput {
                 final double blend = knockedBack ? 0.10 : (onGround ? GROUND_ACCEL : AIR_ACCEL);
                 vx += (effDesiredVx - vx) * blend;
                 vz += (effDesiredVz - vz) * blend;
-                if (usingItem && onGround && !knockedBack) {
+                if ((usingItem || sneaking) && onGround && !knockedBack) {
+                    final double slowCap = usingItem ? USING_ITEM_SPEED : SNEAK_SPEED;
                     final double postLen = Math.hypot(vx, vz);
-                    if (postLen > USING_ITEM_SPEED) {
-                        final double clamp = USING_ITEM_SPEED / postLen;
+                    if (postLen > slowCap) {
+                        final double clamp = slowCap / postLen;
                         vx *= clamp;
                         vz *= clamp;
                     }
@@ -444,11 +450,32 @@ public final class ServerPlayerInput {
         }
     }
 
+    /**
+     * Synchronizes the fake player's visual Pose (CROUCHING / STANDING) with {@link Player#isSneaking()}
+     * so nearby clients see the authentic crouch animation and lowered hitbox while repairing/reviving.
+     */
+    static void syncSneakPose(final Player player) {
+        if (player == null || !player.isOnline() || !player.isValid()) {
+            return;
+        }
+        try {
+            if (player.isSneaking()) {
+                if (player.getPose() != Pose.SNEAKING) {
+                    player.setPose(Pose.SNEAKING, true);
+                }
+            } else if (player.getPose() == Pose.SNEAKING) {
+                player.setPose(Pose.STANDING, false);
+            }
+        } catch (final Throwable ignored) {
+        }
+    }
+
     static void stop(final Player player) {
         if (player == null) {
             return;
         }
         NO_JUMP_DELAY.remove(player.getUniqueId());
+        syncSneakPose(player);
         final Object handle = handle(player);
         if (handle != null) {
             try {
@@ -466,13 +493,16 @@ public final class ServerPlayerInput {
                                                       final boolean sprinting, final float bodyYaw,
                                                       final boolean updateRotation) {
         final boolean usingItem = player.isHandRaised() || player.isBlocking();
+        final boolean sneaking = player.isSneaking();
+        syncSneakPose(player);
         double vx = desiredVx;
         double vz = desiredVz;
-        if (usingItem) {
+        if (usingItem || sneaking) {
+            final double slowCap = usingItem ? USING_ITEM_SPEED : SNEAK_SPEED;
             final double len = Math.hypot(vx, vz);
-            if (len > USING_ITEM_SPEED) {
-                vx *= USING_ITEM_SPEED / len;
-                vz *= USING_ITEM_SPEED / len;
+            if (len > slowCap) {
+                vx *= slowCap / len;
+                vz *= slowCap / len;
             }
         }
         final Vector current = player.getVelocity();
