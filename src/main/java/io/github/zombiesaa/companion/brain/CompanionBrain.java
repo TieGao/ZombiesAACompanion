@@ -2568,6 +2568,28 @@ public final class CompanionBrain {
                 navigator.clearAimLock(bot);
                 return approachAndOpenDoorSprintJump(handle, bot, view, DOOR_ROLLER_COASTER);
             }
+            // Two-AI Shopping Spree split: while the door opener sprints to open Roller Coaster,
+            // the designated chest roller ALSO sprint-jumps straight to the Roller Coaster doorway
+            // simultaneously so it can dash straight to the Lucky Chest the instant the door opens!
+            if (spreeDoorOpenerUuid != null
+                    && spreeRollerUuid != null
+                    && spreeRollerUuid.equals(bot.getUniqueId())
+                    && !spreeRollerUuid.equals(spreeDoorOpenerUuid)) {
+                final Location doorStand = doorStandOverride(bot, DOOR_ROLLER_COASTER);
+                if (doorStand != null && !isDestinationBlockedByBlob(doorStand, view)) {
+                    if (bot.getLocation().distance(doorStand) > 2.2) {
+                        navigator.clearAimLock(bot);
+                        navigator.moveTowardSprintJump(bot, doorStand, 1.2, movementSpeed(handle.tier()), 0);
+                    } else {
+                        navigator.brake(bot);
+                        if (threat != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
+                            aimAndShoot(handle, bot, gp, view, threat, now);
+                        }
+                    }
+                    handle.setLastAction("spree pre-stage door");
+                    return true;
+                }
+            }
             return false;
         }
         // Only the single designated chest roller rushes/rolls the Lucky Chest during Shopping Spree!
