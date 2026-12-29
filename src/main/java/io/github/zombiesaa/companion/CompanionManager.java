@@ -56,7 +56,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
     private CompanionDebugGui debugGui;
     private UUID currentSessionId;
     private UUID currentOwnerId;
-    private boolean despawnAllInProgress;
+    private final List<Integer> sessionSkinOrder = new ArrayList<>();
 
     public CompanionManager(final ZombiesAACompanionPlugin plugin, final ZombiesAAApi api,
                             final CompanionContainer container, final CompanionSettings settings) {
@@ -218,7 +218,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         player.setCollidable(true);
         player.setSneaking(false);
         navigator.prepare(player);
-        navigator.applyClassicSteveSkin(player);
+        navigator.applyCompanionSkin(player, pickNonRepeatingSkinIndex(slot.slot()));
         final Player refOwner = ownerId != null ? Bukkit.getPlayer(ownerId) : null;
         navigator.syncLocale(player, refOwner);
         final CompanionHandle runtime = new CompanionHandle(slot.slot(), name, player, handle,
@@ -228,6 +228,18 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         plugin.getLogger().info("[companion] spawned slot " + slot.slot() + " " + name
                 + " uuid=" + player.getUniqueId() + " tier=" + slot.tier().id());
         return player;
+    }
+
+    private int pickNonRepeatingSkinIndex(final int slot) {
+        final int count = Math.max(1, navigator.companionSkinCount());
+        if (active.isEmpty() || sessionSkinOrder.size() != count) {
+            sessionSkinOrder.clear();
+            for (int i = 0; i < count; i++) {
+                sessionSkinOrder.add(i);
+            }
+            java.util.Collections.shuffle(sessionSkinOrder, java.util.concurrent.ThreadLocalRandom.current());
+        }
+        return sessionSkinOrder.get(Math.floorMod(slot - 1, sessionSkinOrder.size()));
     }
 
     @Override
@@ -277,29 +289,6 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
             }
         }
         return false;
-    }
-
-    @Override
-    public boolean despawnCompanion(final UUID uuid) {
-        if (uuid == null) {
-            return false;
-        }
-        Integer foundSlot = null;
-        for (final Map.Entry<Integer, CompanionHandle> entry : active.entrySet()) {
-            if (uuid.equals(entry.getValue().uuid())) {
-                foundSlot = entry.getKey();
-                break;
-            }
-        }
-        if (foundSlot == null) {
-            return false;
-        }
-        final CompanionHandle handle = active.remove(foundSlot);
-        container.remove(handle.containerHandle());
-        navigator.forget(handle.uuid());
-        plugin.getLogger().info("[companion] despawned slot " + foundSlot + " " + handle.name()
-                + " (" + uuid + "): displaced by human player");
-        return true;
     }
 
     // ------------------------------------------------------------ runtime
@@ -419,31 +408,17 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
     }
 
     public void despawnAll(final String reason) {
-        if (despawnAllInProgress) {
-            return;
+        for (final CompanionHandle handle : active.values()) {
+            container.remove(handle.containerHandle());
+            navigator.forget(handle.uuid());
         }
-        despawnAllInProgress = true;
-        try {
-            // container.remove() disconnects fake players synchronously, which
-            // fires PlayerQuitEvent -> session cleanup -> onSessionEnded ->
-            // despawnAll. Guard re-entry and iterate a snapshot while removing
-            // each handle from active BEFORE disconnecting it.
-            final List<CompanionHandle> snapshot = new ArrayList<>(active.values());
-            for (final CompanionHandle handle : snapshot) {
-                active.remove(Integer.valueOf(handle.slot()));
-                container.remove(handle.containerHandle());
-                navigator.forget(handle.uuid());
-            }
-            if (!snapshot.isEmpty()) {
-                plugin.getLogger().info("[companion] despawned " + snapshot.size()
-                        + " companion(s): " + reason);
-            }
-            brain.resetSessionState();
-            currentSessionId = null;
-            currentOwnerId = null;
-        } finally {
-            despawnAllInProgress = false;
+        if (!active.isEmpty()) {
+            plugin.getLogger().info("[companion] despawned " + active.size() + " companion(s): " + reason);
         }
+        active.clear();
+        brain.resetSessionState();
+        currentSessionId = null;
+        currentOwnerId = null;
     }
 
     // ------------------------------------------------------------ chat orders
