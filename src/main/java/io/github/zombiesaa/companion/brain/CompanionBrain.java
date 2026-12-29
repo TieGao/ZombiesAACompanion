@@ -902,6 +902,24 @@ public final class CompanionBrain {
                 return;
             }
         }
+        // MID / LOW World Ender Endgame Round (R71 EZ, R101 Normal/RIP):
+        // Follow Grandmaster onto the y=72 central platform (MID after 1s delay, LOW after 2s delay;
+        // anywhere on y=72 instead of fixed 3 carpets) and focus-fire the World Ender boss head!
+        if ((handle.tier() == CompanionTier.MID || handle.tier() == CompanionTier.LOW)
+                && isWorldEnderRound(view, round)
+                && (view.mapId() == null || "aa".equalsIgnoreCase(view.mapId()))) {
+            final boolean hasExplicitOrder = handle.has(CompanionAbility.FOLLOW_ORDERS)
+                    && handle.orderLocation() != null
+                    && bot.getWorld().equals(handle.orderLocation().getWorld());
+            if (!hasExplicitOrder && !approachingRevive) {
+                final LivingEntity weVis = selectPerceivedTarget(handle, bot, view, instaKill);
+                if (weVis != null) {
+                    handle.setLastSawTargetAtMillis(now);
+                }
+                tickMidLowWorldEnderPlatform(handle, bot, gp, view, now, weVis, holdFire, passiveReviving);
+                return;
+            }
+        }
 
         // ABSOLUTE HIGHEST PRIORITY on R40-R100 Booth Defense Rounds:
         // Isolate booth rounds cleanly (matching AiPlan's top-level `if (boothRound) return;`)
@@ -1887,6 +1905,58 @@ public final class CompanionBrain {
             faceTarget(bot, new Location(bot.getWorld(), ARENA_CENTER_X, 75.0, ARENA_CENTER_Z));
         }
         handle.setLastAction("hold " + spot.label);
+    }
+
+    /**
+     * World Ender round (R71 EZ / R101 Normal/RIP) behavior for MID (1s delay) and LOW (2s delay):
+     * follows Grandmaster onto the central {@code y=72} platform (any spot on the platform, not
+     * locked to the 3 fixed carpet points) and focus-fires the World Ender boss head with boosted
+     * endgame accuracy.
+     */
+    private void tickMidLowWorldEnderPlatform(final CompanionHandle handle, final Player bot,
+                                              final GamePlayer gp, final GameView view,
+                                              final long now, final LivingEntity visibleTarget,
+                                              final boolean holdFire, final boolean passiveReviving) {
+        navigator.clearExactSpot(bot);
+        final long delayMillis = handle.tier() == CompanionTier.MID ? 1_000L : 2_000L;
+        final boolean readyToMove = roundStartedAtMillis <= 0L || (now - roundStartedAtMillis) >= delayMillis;
+        final LivingEntity worldEnder = findLiveWorldEnder(view);
+
+        final Location cur = bot.getLocation();
+        final double distToCenter = Math.hypot(cur.getX() - ARENA_CENTER_X, cur.getZ() - ARENA_CENTER_Z);
+        final boolean onCentralPlatformY72 = cur.getY() >= 71.85 && distToCenter <= 5.8;
+
+        if (readyToMove && !onCentralPlatformY72) {
+            setBotSneaking(bot, false);
+            // Pick a clean non-overlapping spot on the y=72 central grass/slab platform
+            final double angle = ((handle.slot() * 2.1) + 0.6) % (Math.PI * 2.0);
+            final double tx = ARENA_CENTER_X + Math.cos(angle) * 2.6;
+            final double tz = ARENA_CENTER_Z + Math.sin(angle) * 2.6;
+            final Location platformTarget = new Location(bot.getWorld(), tx, 72.0, tz);
+            navigator.moveToward(bot, platformTarget, 0.75, VANILLA_SPRINT_SPEED, 1,
+                    handle.randomSprintJumpActive(now), CompanionNavigator.NavPriority.CRITICAL);
+        } else {
+            navigator.brake(bot);
+            setBotSneaking(bot, passiveReviving);
+        }
+
+        if (worldEnder != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
+            aimAndShoot(handle, bot, gp, view, worldEnder, now, false);
+            handle.setLastAction((handle.tier() == CompanionTier.MID ? "mid" : "low") + " we y=72 -> boss");
+            return;
+        }
+        if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
+            aimAndShoot(handle, bot, gp, view, visibleTarget, now);
+            handle.setLastAction((handle.tier() == CompanionTier.MID ? "mid" : "low")
+                    + " we y=72 -> " + targetName(visibleTarget));
+            return;
+        }
+        if (onCentralPlatformY72) {
+            faceTarget(bot, new Location(bot.getWorld(), ARENA_CENTER_X, 75.0, ARENA_CENTER_Z));
+        }
+        handle.setLastAction(!readyToMove
+                ? (handle.tier() == CompanionTier.MID ? "mid we wait 1s" : "low we wait 2s")
+                : (onCentralPlatformY72 ? "we hold y=72" : "we climb y=72"));
     }
 
     private boolean isBoothDefenseRound(final int round) {
