@@ -206,6 +206,7 @@ public final class CompanionBrain {
     private UUID spreeDoorOpenerUuid;
     private UUID spreeRollerUuid;
     private UUID spreePickupRunnerUuid;
+    private boolean firstShoppingSpreeTriggered;
     private boolean sneakedThisTick;
     private int trackedWaveRound = -1;
     private long roundStartedAtMillis;
@@ -417,6 +418,7 @@ public final class CompanionBrain {
         spreeDoorOpenerUuid = null;
         spreeRollerUuid = null;
         spreePickupRunnerUuid = null;
+        firstShoppingSpreeTriggered = false;
         trackedWaveRound = -1;
         roundStartedAtMillis = 0L;
         allRemainingSpawnedSinceMillis = 0L;
@@ -507,6 +509,10 @@ public final class CompanionBrain {
         }
 
         // Evaluate squad-wide R25+ Healer demotion & pre-R25 economy sharing/yielding
+        if (!firstShoppingSpreeTriggered && view.session() != null
+                && view.session().isPowerUpActive(PowerUpType.SHOPPING_SPREE, now)) {
+            firstShoppingSpreeTriggered = true;
+        }
         updateSquadRolesAndYielding(view, handles);
         updateShoppingSpreeRoles(view, handles, now);
 
@@ -1059,12 +1065,10 @@ public final class CompanionBrain {
             }
         }
 
-        // 6a-post. R1-R4 Opening Post Defense (A/B/C/D):
-        // Randomly assigned non-repeating Park Entrance posts for the first 4 rounds.
-        // Bots pathfind to their assigned carpet, watch & shoot their sector (assisting
-        // adjacent posts), sneak to repair their own window when damaged, and transition
-        // to free patrol starting at R5!
-        if (round <= 4 && !boothRound && !giantWarningNow
+        // 6a-post. Opening Post Defense (A/B/C/D):
+        // Randomly assigned non-repeating Park Entrance posts held from R1 until the first
+        // Shopping Spree triggers (or a Blob round starts as safety fallback), then switch to free patrol!
+        if (!firstShoppingSpreeTriggered && !isBlobRound(view, round) && !boothRound && !giantWarningNow
                 && (view.mapId() == null || "aa".equalsIgnoreCase(view.mapId()))) {
             final OpeningPost post = assignOpeningPost(bot, view);
             final boolean closeMeleeDanger = survivalThreatened
@@ -2567,6 +2571,28 @@ public final class CompanionBrain {
             if (assignedOpener && gp.getGold() >= 1_500L && handle.has(CompanionAbility.OPEN_DOORS)) {
                 navigator.clearAimLock(bot);
                 return approachAndOpenDoorSprintJump(handle, bot, view, DOOR_ROLLER_COASTER);
+            }
+            // Two-AI Shopping Spree split: while the door opener sprints to open Roller Coaster,
+            // the designated chest roller ALSO sprint-jumps straight to the Roller Coaster doorway
+            // simultaneously so it can dash straight to the Lucky Chest the instant the door opens!
+            if (spreeDoorOpenerUuid != null
+                    && spreeRollerUuid != null
+                    && spreeRollerUuid.equals(bot.getUniqueId())
+                    && !spreeRollerUuid.equals(spreeDoorOpenerUuid)) {
+                final Location doorStand = doorStandOverride(bot, DOOR_ROLLER_COASTER);
+                if (doorStand != null && !isDestinationBlockedByBlob(doorStand, view)) {
+                    if (bot.getLocation().distance(doorStand) > 2.2) {
+                        navigator.clearAimLock(bot);
+                        navigator.moveTowardSprintJump(bot, doorStand, 1.2, movementSpeed(handle.tier()), 0);
+                    } else {
+                        navigator.brake(bot);
+                        if (threat != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
+                            aimAndShoot(handle, bot, gp, view, threat, now);
+                        }
+                    }
+                    handle.setLastAction("spree pre-stage door");
+                    return true;
+                }
             }
             return false;
         }

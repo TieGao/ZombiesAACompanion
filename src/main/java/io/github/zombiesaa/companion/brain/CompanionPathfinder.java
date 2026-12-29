@@ -253,7 +253,10 @@ public final class CompanionPathfinder {
         }
 
         // B. Ascend 1 block (requires headroom at current x, y+2, z!)
+        // Never attempt to jump straight up onto an overhanging half=top stair or type=top slab:
+        // a player's hitbox slides into the 0.5-block undercut and bonks the underside lip!
         if (canPassThrough(world, current.x, y + 2, current.z, blocked)
+                && !isOverhangingLipBlock(world, nx, y, nz)
                 && canStandAt(world, nx, y + 1, nz, blocked)) {
             final double nextSurface = surfaceY(world, nx, y + 1, nz);
             if (nextSurface - current.surfaceY <= 1.25) {
@@ -498,6 +501,19 @@ public final class CompanionPathfinder {
             return false;
         }
         return false;
+    }
+
+    /**
+     * True for blocks with a 0.5-block hollow undercut at [y, y+0.5] and a solid lip at [y+0.5, y+1.0]
+     * (upside-down {@code half=top} stairs and {@code type=top} slabs). Jumping onto these from right
+     * beside them catches the player's hitbox under the lip and causes head-bonk stalls.
+     */
+    private static boolean isOverhangingLipBlock(final World world, final int x, final int y, final int z) {
+        final BlockData data = world.getBlockAt(x, y, z).getBlockData();
+        if (data instanceof Stairs stairs && stairs.getHalf() == Stairs.Half.TOP) {
+            return true;
+        }
+        return data instanceof Slab slab && slab.getType() == Slab.Type.TOP;
     }
 
     public static boolean canWalkOn(final World world, final int x, final int y, final int z,
