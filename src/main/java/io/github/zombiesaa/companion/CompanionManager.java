@@ -57,6 +57,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
     private UUID currentSessionId;
     private UUID currentOwnerId;
     private final List<Integer> sessionSkinOrder = new ArrayList<>();
+    private boolean despawnAllInProgress;
 
     public CompanionManager(final ZombiesAACompanionPlugin plugin, final ZombiesAAApi api,
                             final CompanionContainer container, final CompanionSettings settings) {
@@ -291,6 +292,29 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         return false;
     }
 
+    @Override
+    public boolean despawnCompanion(final UUID uuid) {
+        if (uuid == null) {
+            return false;
+        }
+        Integer foundSlot = null;
+        for (final Map.Entry<Integer, CompanionHandle> entry : active.entrySet()) {
+            if (uuid.equals(entry.getValue().uuid())) {
+                foundSlot = entry.getKey();
+                break;
+            }
+        }
+        if (foundSlot == null) {
+            return false;
+        }
+        final CompanionHandle handle = active.remove(foundSlot);
+        container.remove(handle.containerHandle());
+        navigator.forget(handle.uuid());
+        plugin.getLogger().info("[companion] despawned slot " + foundSlot + " " + handle.name()
+                + " (" + uuid + "): displaced by human player");
+        return true;
+    }
+
     // ------------------------------------------------------------ runtime
 
     public void tick() {
@@ -408,17 +432,31 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
     }
 
     public void despawnAll(final String reason) {
-        for (final CompanionHandle handle : active.values()) {
-            container.remove(handle.containerHandle());
-            navigator.forget(handle.uuid());
+        if (despawnAllInProgress) {
+            return;
         }
-        if (!active.isEmpty()) {
-            plugin.getLogger().info("[companion] despawned " + active.size() + " companion(s): " + reason);
+        despawnAllInProgress = true;
+        try {
+            // container.remove() disconnects fake players synchronously, which
+            // fires PlayerQuitEvent -> session cleanup -> onSessionEnded ->
+            // despawnAll. Guard re-entry and iterate a snapshot while removing
+            // each handle from active BEFORE disconnecting it.
+            final List<CompanionHandle> snapshot = new ArrayList<>(active.values());
+            for (final CompanionHandle handle : snapshot) {
+                active.remove(Integer.valueOf(handle.slot()));
+                container.remove(handle.containerHandle());
+                navigator.forget(handle.uuid());
+            }
+            if (!snapshot.isEmpty()) {
+                plugin.getLogger().info("[companion] despawned " + snapshot.size()
+                        + " companion(s): " + reason);
+            }
+            brain.resetSessionState();
+            currentSessionId = null;
+            currentOwnerId = null;
+        } finally {
+            despawnAllInProgress = false;
         }
-        active.clear();
-        brain.resetSessionState();
-        currentSessionId = null;
-        currentOwnerId = null;
     }
 
     // ------------------------------------------------------------ chat orders
