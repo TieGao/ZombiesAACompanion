@@ -270,7 +270,8 @@ public final class CompanionMenu implements CompanionMenuProvider, Listener {
                 List.of(
                         line(zh ? "第 3 行：战斗、身法与后期战术" : "Row 3: Combat, movement & endgame", NamedTextColor.AQUA),
                         line(zh ? "第 4 行：救援、经济、开箱与指令" : "Row 4: Revive, economy, chest & orders", NamedTextColor.GREEN),
-                        line(zh ? "发光 = 已开启 | 暗色 = 已关闭" : "Glowing = ON | Dim = OFF", NamedTextColor.GRAY))));
+                        line(zh ? "发光绿染料 = 已开启 | 专属图标 = 已关闭"
+                                : "Glowing lime dye = ON | Icon = OFF", NamedTextColor.GRAY))));
         for (int i = 0; i < TEAM_ECON_ABILITIES.length; i++) {
             inv.setItem(TEAM_ECON_ROW_START + i, abilityItem(slot, TEAM_ECON_ABILITIES[i], zh));
         }
@@ -517,7 +518,7 @@ public final class CompanionMenu implements CompanionMenuProvider, Listener {
             case ON -> zh ? "手动强制开启" : "Forced ON";
             case OFF -> zh ? "手动强制关闭" : "Forced OFF";
         };
-        final ItemStack stack = item(abilityIcon(ability),
+        final ItemStack stack = item(effective ? Material.LIME_DYE : abilityIcon(ability),
                 ability.displayName(zh) + " · " + statusTag,
                 effective ? NamedTextColor.GREEN : NamedTextColor.DARK_GRAY,
                 List.of(
