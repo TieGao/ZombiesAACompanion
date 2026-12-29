@@ -124,9 +124,12 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         final int capacity = Math.max(0, request.maxPlayers() - request.humanPlayers().size());
         final List<Player> spawned = new ArrayList<>();
         final List<String> requestedNames = request.requestedCompanionNames();
-        if (requestedNames != null && !requestedNames.isEmpty()) {
-            // /zb continue restore: re-spawn every saved companion slot (even if slots 2/3 were
-            // enabled in-game during the paused session rather than in config.yml!).
+        if (request.explicitCompanionRestore()) {
+            // /zb continue explicit restore: spawn ONLY the exact saved companions (if 0 saved, return empty!)
+            if (requestedNames == null || requestedNames.isEmpty()) {
+                plugin.getLogger().info("[companion] continue restore: 0 saved companions -> skipping spawn");
+                return List.of();
+            }
             final int desired = Math.min(Math.min(settings.maxCompanions(), requestedNames.size()), capacity);
             final java.util.Set<Integer> usedSlots = new java.util.HashSet<>();
             int spawnedCount = 0;
@@ -142,15 +145,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
                     }
                 }
                 if (matchedSlot == null) {
-                    for (final CompanionSlotSettings slot : settings.slots()) {
-                        if (!usedSlots.contains(slot.slot())) {
-                            matchedSlot = slot;
-                            break;
-                        }
-                    }
-                }
-                if (matchedSlot == null) {
-                    break;
+                    continue; // Never invent extra companions for unrecognized names
                 }
                 usedSlots.add(matchedSlot.slot());
                 matchedSlot.setEnabled(true);
@@ -268,6 +263,19 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
             // Per-session menu overrides must not leak into the next game.
             reloadSettings();
         }
+    }
+
+    @Override
+    public boolean isCompanion(final UUID uuid) {
+        if (uuid == null) {
+            return false;
+        }
+        for (final CompanionHandle handle : active.values()) {
+            if (uuid.equals(handle.uuid())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // ------------------------------------------------------------ runtime

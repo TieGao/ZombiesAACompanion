@@ -249,7 +249,7 @@ public final class CompanionHandle {
         }
         final double dx = botLoc.getX() - powerUpJumpAnchor.getX();
         final double dz = botLoc.getZ() - powerUpJumpAnchor.getZ();
-        if (dx * dx + dz * dz > 2.2 * 2.2) {
+        if (dx * dx + dz * dz > 1.5 * 1.5) {
             powerUpJumpAnchor = botLoc.clone();
             powerUpSameSpotJumps = 0;
             powerUpWasAirborne = !onGround;
@@ -260,7 +260,7 @@ public final class CompanionHandle {
             powerUpSameSpotJumps++;
         }
         powerUpWasAirborne = airborne;
-        if (powerUpSameSpotJumps >= 2) {
+        if (powerUpSameSpotJumps >= 3) {
             abandonPowerUp(entityId);
             clearPowerUpChase();
             return true;
