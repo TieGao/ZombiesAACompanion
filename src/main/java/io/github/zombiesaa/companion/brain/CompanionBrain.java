@@ -4474,7 +4474,8 @@ public final class CompanionBrain {
         // Score this revealed roll once to update Lucky Chest desire (shit=-25, dup=-15, first Zapper=+25, etc.)
         updateChestDesireOnReveal(handle, bot, gp, chest.id(), chestState.label());
         final int targetSlot = CompanionLuckyChestHelper.resolveClaimTargetSlot(
-                actions, bot, gp, view, chestState.label(), handle.isSupportHealer());
+                actions, bot, gp, view, chestState.label(), handle.isSupportHealer(),
+                handle.tier() == CompanionTier.LOW);
         final boolean spreeNow = view.session() != null
                 && view.session().isPowerUpActive(PowerUpType.SHOPPING_SPREE, now);
         final Location stand = luckyChestStandLocation(bot.getWorld(), chest);
@@ -4910,6 +4911,17 @@ public final class CompanionBrain {
             final ComponentDefinition chest = findComponent(view, ComponentType.LUCKY_CHEST,
                     DEFAULT_LUCKY_CHEST_ID);
             if (chest != null && gold >= chestCost) {
+                final ChestState curChest = inspectLuckyChest(bot.getWorld(), view, chest, now);
+                // Trainee hates Zapper: if someone else just rolled a Zapper at the chest, lose interest and walk away!
+                if (curChest.state() == ChestVisualState.READY_TO_CLAIM
+                        && curChest.label() != null
+                        && (curChest.label().contains("电击枪") || curChest.label().contains("zapper"))) {
+                    return false;
+                }
+                // Don't spam-click a chest whose revealed reward belongs to someone else
+                if (curChest.state() == ChestVisualState.READY_TO_CLAIM && !isChestOwnedBy(curChest, bot)) {
+                    return false;
+                }
                 final Location stand = luckyChestStandLocation(bot.getWorld(), chest);
                 if (bot.getLocation().distance(stand) > 2.8) {
                     navigator.moveToward(bot, stand, 0.8, spd, 0, randJump,

@@ -299,6 +299,16 @@ final class CompanionLuckyChestHelper {
     static int resolveClaimTargetSlot(final CompanionActions actions, final Player bot,
                                       final GamePlayer gp, final GameView view,
                                       final String claimLabel, final boolean supportHealer) {
+        return resolveClaimTargetSlot(actions, bot, gp, view, claimLabel, supportHealer, false);
+    }
+
+    static int resolveClaimTargetSlot(final CompanionActions actions, final Player bot,
+                                      final GamePlayer gp, final GameView view,
+                                      final String claimLabel, final boolean supportHealer,
+                                      final boolean traineeMode) {
+        if (traineeMode) {
+            return resolveTraineeClaimTargetSlot(actions, bot, gp, view, claimLabel);
+        }
         final int rewardRank = CompanionWeaponInventory.rewardRankFromLabel(claimLabel);
         if (rewardRank < 0) {
             return -1;
@@ -346,5 +356,83 @@ final class CompanionLuckyChestHelper {
             }
         }
         return rewardRank > worstRank ? worstSlot : -1;
+    }
+
+    /**
+     * Trainee (LOW) Lucky Chest tastes:
+     * <ul>
+     *   <li>Hates Zapper — walks away and never claims it!</li>
+     *   <li>May take The Puncher (~65% chance when not already holding it) because trainees don't know better.</li>
+     *   <li>Loves Flamethrower — always claims it and NEVER replaces Flamethrower with another gun!</li>
+     *   <li>For other guns when slots are full, picks a random non-Flamethrower slot to replace.</li>
+     * </ul>
+     */
+    private static int resolveTraineeClaimTargetSlot(final CompanionActions actions, final Player bot,
+                                                     final GamePlayer gp, final GameView view,
+                                                     final String claimLabel) {
+        if (claimLabel == null || claimLabel.isBlank()) {
+            return -1;
+        }
+        final String lower = claimLabel.toLowerCase(Locale.ROOT);
+        // 1. Hates Zapper — ignore and walk away!
+        if (lower.contains("电击枪") || lower.contains("zapper")) {
+            return -1;
+        }
+        // 2. The Puncher — ~65% chance trainee happily claims it into melee slot 0!
+        if (lower.contains("重拳") || lower.contains("puncher")) {
+            final WeaponType melee = actions.weaponOf(bot.getInventory().getItem(0));
+            if (melee != null && melee.getFamily() == WeaponFamily.PUNCHER) {
+                return -1;
+            }
+            final int roll = Math.floorMod(
+                    (bot.getUniqueId().hashCode() ^ lower.hashCode() ^ (int) (System.currentTimeMillis() / 15_000L)),
+                    100);
+            return roll < 65 ? 0 : -1;
+        }
+        // 3. Skills — trainee gladly claims any skill
+        final boolean isSkill = lower.contains("电击棒") || lower.contains("闪电棒") || lower.contains("lightning")
+                || lower.contains("治疗") || lower.contains("heal");
+        if (isSkill) {
+            return bot.getInventory().getHeldItemSlot();
+        }
+        // 4. Firearms (including Flamethrower!)
+        final boolean isFlamethrower = lower.contains("火焰喷射") || lower.contains("喷火") || lower.contains("flamethrower");
+        final WeaponFamily rewardFamily = isFlamethrower
+                ? WeaponFamily.FLAMETHROWER
+                : CompanionWeaponInventory.rewardFamilyFromLabel(lower);
+        if (rewardFamily == null) {
+            return -1;
+        }
+        final boolean isAa = view.mapId() == null || "aa".equalsIgnoreCase(view.mapId());
+        final int maxSlot = (isAa || gp.hasPerk(PerkType.EXTRA_WEAPON)) ? 3 : 2;
+        // Same family already owned -> claim to refill ammo
+        for (int slot = 1; slot <= maxSlot; slot++) {
+            final WeaponType existing = actions.weaponOf(bot.getInventory().getItem(slot));
+            if (existing != null && existing.getFamily() == rewardFamily) {
+                return slot;
+            }
+        }
+        // Empty gun slot -> claim directly
+        for (int slot = 1; slot <= maxSlot; slot++) {
+            final WeaponType existing = actions.weaponOf(bot.getInventory().getItem(slot));
+            if (existing == null || !existing.isFirearm()) {
+                return slot;
+            }
+        }
+        // Full gun slots: NEVER replace Flamethrower! Pick a random non-Flamethrower slot (stable per roll window).
+        final java.util.List<Integer> replaceable = new java.util.ArrayList<>(3);
+        for (int slot = 1; slot <= maxSlot; slot++) {
+            final WeaponType existing = actions.weaponOf(bot.getInventory().getItem(slot));
+            if (existing != null && existing.getFamily() != WeaponFamily.FLAMETHROWER) {
+                replaceable.add(slot);
+            }
+        }
+        if (replaceable.isEmpty()) {
+            return -1;
+        }
+        final int pick = Math.floorMod(
+                bot.getUniqueId().hashCode() ^ lower.hashCode() ^ (int) (System.currentTimeMillis() / 15_000L),
+                replaceable.size());
+        return replaceable.get(pick);
     }
 }

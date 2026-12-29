@@ -397,7 +397,10 @@ final class CompanionWeaponInventory {
             if (totalAmmo <= 0) {
                 continue;
             }
-            final int rank = weaponPriorityRank(type);
+            final int rank = (handle.tier() == io.github.zombiesaa.companion.model.CompanionTier.LOW
+                    && type.getFamily() == WeaponFamily.FLAMETHROWER)
+                    ? 95
+                    : weaponPriorityRank(type);
             final boolean ready = !state.isReloading(now)
                     && state.getAmmoInMagazine() > 0
                     && now >= state.getNextFireAtMillis();
