@@ -173,6 +173,14 @@ public final class CompanionNavigator {
         ServerPlayerInput.applyClassicSteveSkin(bot);
     }
 
+    public void applyCompanionSkin(final Player bot, final int skinIndex) {
+        ServerPlayerInput.applyCompanionSkin(bot, skinIndex);
+    }
+
+    public int companionSkinCount() {
+        return ServerPlayerInput.companionSkinCount();
+    }
+
     /** Synchronizes navigator's tracked yaw after an external smooth aim turn so movement never snaps back. */
     public void syncYaw(final Player player, final float yaw) {
         if (player != null) {

@@ -56,6 +56,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
     private CompanionDebugGui debugGui;
     private UUID currentSessionId;
     private UUID currentOwnerId;
+    private final List<Integer> sessionSkinOrder = new ArrayList<>();
 
     public CompanionManager(final ZombiesAACompanionPlugin plugin, final ZombiesAAApi api,
                             final CompanionContainer container, final CompanionSettings settings) {
@@ -217,7 +218,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         player.setCollidable(true);
         player.setSneaking(false);
         navigator.prepare(player);
-        navigator.applyClassicSteveSkin(player);
+        navigator.applyCompanionSkin(player, pickNonRepeatingSkinIndex(slot.slot()));
         final Player refOwner = ownerId != null ? Bukkit.getPlayer(ownerId) : null;
         navigator.syncLocale(player, refOwner);
         final CompanionHandle runtime = new CompanionHandle(slot.slot(), name, player, handle,
@@ -227,6 +228,18 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         plugin.getLogger().info("[companion] spawned slot " + slot.slot() + " " + name
                 + " uuid=" + player.getUniqueId() + " tier=" + slot.tier().id());
         return player;
+    }
+
+    private int pickNonRepeatingSkinIndex(final int slot) {
+        final int count = Math.max(1, navigator.companionSkinCount());
+        if (active.isEmpty() || sessionSkinOrder.size() != count) {
+            sessionSkinOrder.clear();
+            for (int i = 0; i < count; i++) {
+                sessionSkinOrder.add(i);
+            }
+            java.util.Collections.shuffle(sessionSkinOrder, java.util.concurrent.ThreadLocalRandom.current());
+        }
+        return sessionSkinOrder.get(Math.floorMod(slot - 1, sessionSkinOrder.size()));
     }
 
     @Override

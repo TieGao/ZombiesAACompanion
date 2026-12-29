@@ -38,7 +38,34 @@ public final class ServerPlayerInput {
     private static final double GROUND_ACCEL = 0.55;
     private static final double AIR_ACCEL = 0.16;
 
-    // Official Mojang-signed classic wide-arm Steve skin (account: Steve)
+    private record CompanionSkin(String name, String value, String signature) {
+    }
+
+    // Hardcoded Mojang-signed texture properties (permanent content-addressed textures.minecraft.net hashes;
+    // never affected if the original players later change their skins).
+    private static final CompanionSkin[] COMPANION_SKINS = new CompanionSkin[]{
+            new CompanionSkin(
+                    "TanneBank",
+                    "ewogICJ0aW1lc3RhbXAiIDogMTc5ODU0ODI1ODk5MiwKICAicHJvZmlsZUlkIiA6ICJmOTcyYjU5MDZhNjQ0MDdkYWIzYTA0MGRkOTVkYWUwNCIsCiAgInByb2ZpbGVOYW1lIiA6ICJUYW5uZUJhbmsiLAogICJzaWduYXR1cmVSZXF1aXJlZCIgOiB0cnVlLAogICJ0ZXh0dXJlcyIgOiB7CiAgICAiU0tJTiIgOiB7CiAgICAgICJ1cmwiIDogImh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1cmUvZGQzMDY0N2RlNzFhZWFiZDIxM2NmZWRhZjE1YzMwYWNmZjhhYWYyY2NhNWFlYjY5OTAxZTcwZDFjMTc1ZDIzYSIKICAgIH0KICB9Cn0=",
+                    "bMcuXlpRLUIsTsL62kciOvivMLJxsRRuVmTh2NwwDbSc2t01FCsML0Bhh8vd3SWmQssSQk4ANNqohvE1xHpxRVCO5k6fLRUWGy+H5F9D45FPcwH0k1lKvYAkehjzNutOo51eQhX5r861bvahtegqiccfu/TlLryLkuhL7RhHu2tDzW5uO4g/g1NLnrJCel+RdSw4HEGk0G7YB7RNeUcY4ERhzbiOCA4CEfwNxAlYkBnzkWMbbtX+DfXBqxl17TRF4lt2YlFCFqJVHLC8JI6fvKwFgt/B7zNhwMoZDcdEbM98Dvt5hMA/5jZUDMq33kRpG3T/wh9KSUcJZOhPQW0FrFg7X2u9ZomsivA5ZjRKiG1PVrZGGxmGr/EIg4njaIVMKpvnAM+9NSTMR19/uQXyoxiGAWo+m8Uv5OrQ9HI6FoQ0410h8q6Zo/GJcUQjCVU69zlid2kn9qLFSBwqMQjELyCPkBEjmBnm22UcKi22ayufn6DLAtD1baXHV9L8BIeRxoKuYD85gWl9vsXJVZSPt+MX1+PDQrP6ZU8f3Bf4jiIgW0ZUXBXWtTwAB8C31ZLYpIfOourNHKACl2lGZVBMt9ACURHB4ayRCBlUHwVKQ8EK4MMq0kvjPERoA4fXzo+1JDKGniJhzYvP/56BZGr6WTmdL110cye/l0SI/gO5UsE="
+            ),
+            new CompanionSkin(
+                    "sunglasses9",
+                    "ewogICJ0aW1lc3RhbXAiIDogMTc5ODU0ODI1OTYyNSwKICAicHJvZmlsZUlkIiA6ICIyZWZhNjdiZWEwNGU0NjdjYmZkMjUzNjA2MWI3YmQwYiIsCiAgInByb2ZpbGVOYW1lIiA6ICJzdW5nbGFzc2VzOSIsCiAgInNpZ25hdHVyZVJlcXVpcmVkIiA6IHRydWUsCiAgInRleHR1cmVzIiA6IHsKICAgICJTS0lOIiA6IHsKICAgICAgInVybCIgOiAiaHR0cDovL3RleHR1cmVzLm1pbmVjcmFmdC5uZXQvdGV4dHVyZS85YTdkYmYxNDc2NTIzZTdmZTQ5NmM0ZDYwYTY5NzJhMzYzNDNmZDc1ZDM1ZGI4Y2MzYmM3ZmJkMWMxNjNiODVjIiwKICAgICAgIm1ldGFkYXRhIiA6IHsKICAgICAgICAibW9kZWwiIDogInNsaW0iCiAgICAgIH0KICAgIH0KICB9Cn0=",
+                    "plSpVZz7yQFgJmLqPvymtyQH4gQkNIj87gsSamhAQuuhzqe+j/t4P/TLuQTqYSxSdRhFaNFkbrjixJUzo3m7cmze9MkZKpZQlvrOAXPEC7Dq3/Bds+W3OYk1jOtp+cHF2IQYC3tzixxVcNq0tNsea5+55uxscZ2ucV0afyKqJInhHov4MiTyFHxTD/i4hKc61jmgQzdOc2DjrZu5VZub/QfxiUl8xX303fFXMRugn6Hyc2fKhdgpYFhT+OuDo72vMX9Esb7nezuIPA9fL+1zD3IfUWepf5Q4KWjuimeJAMxQmlNubAs8QZrMdpfsBGYm5IUrx+XXiKufY5wHAdk+4JlL2NOHs1OqaIdray5fuGn/w//Jc8PhvyzHwVmgoKXMgTVdt4vTMLQ7ibFf+kmPnRetbE/gP952ZE9KnU4nFByFpNS/QMjEbAjyHKZQWOOMKjfPZoi4bqGi0fJICmg+jh8SyA3AbaInL4Y/ZpO50grV5XYQL5Ir5FEk65xWLauQTCwYhWeBHOwOliQww6E548qYokhsXNbR8SbijCJi7+9u6E0RYeu22ObmN8JxAqkQEggWWtlydI/nU8TctEf5tD8fgHRXY/lwKEXPCw0Aysiw/gDbOgQ9Yyras1J5WIZjJcll9OWg0c6EpeW2dy0i4vkV1Up7TKtmvJG/Qc4hQEI="
+            ),
+            new CompanionSkin(
+                    "moi_siostrzency",
+                    "ewogICJ0aW1lc3RhbXAiIDogMTc5ODU0ODI2MDMwMiwKICAicHJvZmlsZUlkIiA6ICIzNzRmNmY0ZTdhNzI0MzhmODRiZjlmNjFiZmMyMTZkNSIsCiAgInByb2ZpbGVOYW1lIiA6ICJtb2lfc2lvc3RyemVuY3kiLAogICJzaWduYXR1cmVSZXF1aXJlZCIgOiB0cnVlLAogICJ0ZXh0dXJlcyIgOiB7CiAgICAiU0tJTiIgOiB7CiAgICAgICJ1cmwiIDogImh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1cmUvZTYwYTMxOGVkYTMwMTczZWFiMDExNTEyNTcwNzE2NjVkNmVmNmY1MzVmYjNlNmU3N2IyNmJkN2M4Mjc3ZWE2OCIKICAgIH0KICB9Cn0=",
+                    "Bk/yRbQJnOsEvaffoynCP9xjPUT7vQFh5efkzkFdHOuWmTtXfYB/bZrRiSoH2wEgne0TZHuPOBZ+Aa/PMjXAMT9Bs9X68eA78s+sH5Ec7fjVjnGBHC6QgmZH/lixyxZhcKpatk3iNWgECEpNe+TuWFxXN09seUb5SMEjJvZPP0xtbnrL3csbkzR2p23u5Iy8MuqiYtzmgnaRja3b4hAkLjMSg4FMl1KKAhaxPXej4+KHREP3kXlcT+EqYyF6H3t5Ap58krgwBy15TN5ajti+nY+A/j3dLUKUbcRhNbbOtSrYlqJImGF4tYV52UY8PR1i4ALNE7MUOaIeTLo3G2lRQoyCHGcCggouX3kCS1hxAGSu+WkAvPxWlij5TOgSnQp+aqhgLJCltH8WOiVyygtZMS6EBJ1WeR5k3vZlYxrPfRfrJjS13GEIs3G3K/RCUJiThVcgeHC/wBpR2+mFRauNznL8J/+2IXsoFTw+QCveJMkL+kCx+SCMXDUhcI7yk3WEqFcDzGeG5TvWAhp9nJsMJhcBUBwkiowXy4CR4++EPVt3vg9xQ0FJHAK/PoKzZHJF90aTx7Heg9wJzNVOysDdhZxc/MMlx2tSOQ9xljXMgU4gxGdv+oy+EccQxzSjNzaRj/e5G7CJP68fghcUAJMRUPOcdPvZ0OL88omhiABjm0s="
+            )
+    };
+
+    static int companionSkinCount() {
+        return COMPANION_SKINS.length;
+    }
+
+    // Official Mojang-signed classic wide-arm Steve skin (fallback)
     private static final String CLASSIC_STEVE_TEXTURE_VALUE =
             "ewogICJ0aW1lc3RhbXAiIDogMTc5ODM1ODM4OTAzNSwKICAicHJvZmlsZUlkIiA6ICI4NjY3YmE3MWI4NWE0MDA0YWY1NDQ1N2E5NzM0ZWVkNyIs"
                     + "CiAgInByb2ZpbGVOYW1lIiA6ICJTdGV2ZSIsCiAgInNpZ25hdHVyZVJlcXVpcmVkIiA6IHRydWUsCiAgInRleHR1cmVzIiA6IHsKICAgICJTS0lO"
@@ -381,6 +408,20 @@ public final class ServerPlayerInput {
      * {@code ServerPlayer} so shared Power-Up and Revive holograms spawned near
      * or on the companion render in the human player's language.
      */
+    /** Applies one of the hardcoded Mojang-signed companion skins (TanneBank / sunglasses9 / moi_siostrzency). */
+    static void applyCompanionSkin(final Player player, final int skinIndex) {
+        if (player == null || !player.isOnline()) {
+            return;
+        }
+        final CompanionSkin skin = COMPANION_SKINS[Math.floorMod(skinIndex, COMPANION_SKINS.length)];
+        try {
+            final PlayerProfile profile = player.getPlayerProfile();
+            profile.setProperty(new ProfileProperty("textures", skin.value(), skin.signature()));
+            player.setPlayerProfile(profile);
+        } catch (final Throwable ignored) {
+        }
+    }
+
     /** Applies the official Mojang-signed classic wide-arm Steve skin to a companion player. */
     static void applyClassicSteveSkin(final Player player) {
         if (player == null || !player.isOnline()) {
