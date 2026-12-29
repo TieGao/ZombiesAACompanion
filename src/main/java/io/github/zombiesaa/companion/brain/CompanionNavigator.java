@@ -320,6 +320,13 @@ public final class CompanionNavigator {
                 priority == null ? NavPriority.COMBAT : priority);
     }
 
+    public void moveToward(final Player player, final Location target, final double stopDistance,
+                           final double speed, final int goalRange, final boolean allowSprintJump,
+                           final NavPriority priority) {
+        moveToward(player, target, stopDistance, speed, goalRange, false, allowSprintJump,
+                priority == null ? NavPriority.COMBAT : priority);
+    }
+
     /** Forward sprint-jump pathing (rest refill / breakout): respects DangerZones, allows forward sprint-jumping. */
     public void moveTowardSprintJump(final Player player, final Location target, final double stopDistance,
                                      final double speed, final int goalRange) {
@@ -436,6 +443,13 @@ public final class CompanionNavigator {
     public boolean dodge(final Player player, final List<LivingEntity> threats,
                          final double preferredDistance, final double speed,
                          final long cooldownMillis, final ThreatClassifier classifier) {
+        return dodge(player, threats, preferredDistance, speed, cooldownMillis, classifier, true);
+    }
+
+    public boolean dodge(final Player player, final List<LivingEntity> threats,
+                         final double preferredDistance, final double speed,
+                         final long cooldownMillis, final ThreatClassifier classifier,
+                         final boolean allowSprintJumpBreakout) {
         final boolean hasZoneDanger = !dangerZones.isEmpty();
         if (player == null || ((threats == null || threats.isEmpty()) && !hasZoneDanger)) {
             return false;
@@ -614,9 +628,12 @@ public final class CompanionNavigator {
                 if (escapeTarget != null) {
                     lastMoveAngles.put(id, bestBreakAngle);
                     dodges.put(id, new DodgeState(escapeTarget.clone(), now + 850L));
-                    // Clear aim lock so the bot immediately faces the escape flank and sprint-jumps out!
+                    // Clear aim lock so the bot immediately faces the escape flank and breaks out!
                     clearAimLock(player);
-                    if (deepOpenDirs <= 6 || nearest <= 2.4) {
+                    if (!allowSprintJumpBreakout) {
+                        moveToward(player, escapeTarget, 1.0, Math.min(0.2806, speed), 1,
+                                false, false, NavPriority.DODGE);
+                    } else if (deepOpenDirs <= 6 || nearest <= 2.4) {
                         moveTowardUrgent(player, escapeTarget, 1.0, Math.min(0.285, speed * 1.08), 1);
                     } else {
                         moveTowardSprintJump(player, escapeTarget, 1.0, Math.min(0.285, speed * 1.06), 1);

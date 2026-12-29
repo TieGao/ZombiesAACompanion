@@ -105,6 +105,12 @@ public final class CompanionBrain {
     private static final String DOOR_FERRIS_WHEEL = "door_ferris_wheel";
     private static final String DOOR_BUMPER_CARS = "door_bumper_cars";
 
+    // Minecraft vanilla movement speeds (generic.movement_speed = 0.1):
+    // Walk = 4.317 m/s (0.21585 b/t), Sprint = 5.612 m/s (0.2806 b/t),
+    // Sprint-Jump = 7.127 m/s (achieved via vanilla jump boost while sprinting).
+    private static final double VANILLA_WALK_SPEED = 0.21585;
+    private static final double VANILLA_SPRINT_SPEED = 0.2806;
+
     // Park Entrance late-game booth tactics (ported from client AiPlan Normal R105 clear!)
     private static final double ARENA_CENTER_X = 0.0;
     private static final double ARENA_CENTER_Y = 72.0;
@@ -227,6 +233,15 @@ public final class CompanionBrain {
     private final Map<UUID, WorldEnderSpot> worldEnderSpotAssignments = new HashMap<>();
     private final Map<UUID, UUID> activeReviversByTarget = new HashMap<>();
     private final Map<UUID, BotReservation> handsFreeRevivesByTarget = new HashMap<>();
+    // Trainee (LOW) imitation tracking: observe nearby players / bots buying armor, shotgun, or rolling chest
+    private final Map<UUID, Integer> observedArmorOrderByPlayer = new HashMap<>();
+    private final Set<UUID> observedShotgunOwners = new HashSet<>();
+    private long recentArmorPurchaseAtMillis;
+    private UUID recentArmorBuyerUuid;
+    private long recentShotgunPurchaseAtMillis;
+    private UUID recentShotgunBuyerUuid;
+    private long recentChestOpenAtMillis;
+    private UUID recentChestOpenerUuid;
     private UUID trackedSessionId;
     private UUID doorFundCarrierUuid;
     private String doorFundCarrierName;
@@ -443,6 +458,14 @@ public final class CompanionBrain {
         worldEnderSpotAssignments.clear();
         activeReviversByTarget.clear();
         handsFreeRevivesByTarget.clear();
+        observedArmorOrderByPlayer.clear();
+        observedShotgunOwners.clear();
+        recentArmorPurchaseAtMillis = 0L;
+        recentArmorBuyerUuid = null;
+        recentShotgunPurchaseAtMillis = 0L;
+        recentShotgunBuyerUuid = null;
+        recentChestOpenAtMillis = 0L;
+        recentChestOpenerUuid = null;
         trackedSessionId = null;
         doorFundCarrierUuid = null;
         doorFundCarrierName = null;
@@ -518,8 +541,13 @@ public final class CompanionBrain {
         final ComponentDefinition coasterChest = findComponent(view, ComponentType.LUCKY_CHEST,
                 DEFAULT_LUCKY_CHEST_ID);
         if (coasterChest != null && view.world() != null) {
-            inspectLuckyChest(view.world(), view, coasterChest, now);
+            final ChestState chestState = inspectLuckyChest(view.world(), view, coasterChest, now);
+            if (chestState.state() == ChestVisualState.ROLLING) {
+                recentChestOpenAtMillis = now;
+                recentChestOpenerUuid = chestState.ownerUuid();
+            }
         }
+        observeSquadPurchasesForTraineeMimic(view, now);
 
         if (handles == null || handles.isEmpty()) {
             doorFundCarrierUuid = null;
@@ -815,12 +843,15 @@ public final class CompanionBrain {
         }
         // In open-field combat (non-booth rounds), dodge BOTH Ghast LargeFireballs AND Blaze SmallFireballs!
         // Knife-Block strictly blocks arrows / Blaze SmallFireballs / ShulkerBullets — NEVER Ghast LargeFireballs!
+        // Projectile sidestep is EXTREME / HIGH only (MID keeps basic mob kiting without projectile dodge or block).
+        final boolean canDodgeProjectiles = handle.has(CompanionAbility.DODGE)
+                && (handle.tier() == CompanionTier.EXTREME || handle.tier() == CompanionTier.HIGH);
         final Projectile incomingProj = (!worldEnderRound && !suppressCleanupBlock
-                && (handle.has(CompanionAbility.DODGE) || handle.has(CompanionAbility.KNIFE_BLOCK)))
+                && (canDodgeProjectiles || handle.has(CompanionAbility.KNIFE_BLOCK)))
                 ? findIncomingProjectile(bot, !boothRound) : null;
         if (incomingProj != null && !(boothRound && isOnBoothPlatform(bot.getLocation(), 72.00))) {
-            final boolean sidestepped = !boothRound && !approachingRevive && handle.has(CompanionAbility.DODGE)
-                    && navigator.dodgeProjectile(bot, incomingProj.getVelocity(), movementSpeed(handle.tier()));
+            final boolean sidestepped = !boothRound && !approachingRevive && canDodgeProjectiles
+                    && navigator.dodgeProjectile(bot, incomingProj.getVelocity(), movementSpeed(handle, now));
             final double projDistSq = incomingProj.getLocation().distanceSquared(bot.getLocation());
             final boolean blockableProj = !(incomingProj instanceof LargeFireball);
             if (blockableProj && !approachingRevive && handle.has(CompanionAbility.KNIFE_BLOCK)
@@ -1034,7 +1065,8 @@ public final class CompanionBrain {
         // 2b. Pending Lucky Chest reward claim (ONLY for the exact owner who rolled this chest!
         //     NEVER abandon our own rolled Zapper even if Spree just ended, NEVER run across
         //     the map for someone else's roll, and NEVER claim garbage like Flamethrower / Puncher!)
-        if (handle.has(CompanionAbility.LUCKY_CHEST) && coasterOpenNow) {
+        //     Trainee (LOW) bots that mimic-opened the chest can also claim their own revealed roll.
+        if ((handle.has(CompanionAbility.LUCKY_CHEST) || handle.tier() == CompanionTier.LOW) && coasterOpenNow) {
             if (tryHandlePendingLuckyChest(handle, bot, gp, view, now, visibleTarget, holdFire)) {
                 announceStage(handle, bot, gp, view, now, "领取幸运箱奖励");
                 return;
@@ -1117,6 +1149,12 @@ public final class CompanionBrain {
         // 6. Strict sequential AiPlan Economy Progression (hard stage gates prevent stage fighting)
         if (tryAiPlanEconomy(handle, bot, gp, view, now, visibleTarget, shoppingSpree,
                 isDoorFundCarrier, yieldingForDoorFund)) {
+            return;
+        }
+        // 6-low. Trainee (LOW) imitation behavior: mimics nearby players/bots buying armor, shotgun,
+        //        or rolling Lucky Chest (and cannot tell whether it is fighting over / stealing the chest!).
+        if (handle.tier() == CompanionTier.LOW
+                && tryTraineeMimicBehavior(handle, bot, gp, view, now, visibleTarget, shoppingSpree)) {
             return;
         }
 
@@ -1244,10 +1282,32 @@ public final class CompanionBrain {
                 return;
             }
 
-            if (handle.has(CompanionAbility.DODGE) && (distance < 9.0 || rangedDanger || holdFire)
+            final double moveSpd = movementSpeed(handle, now);
+            final boolean allowBreakoutSprintJump = (handle.tier() == CompanionTier.EXTREME
+                    || handle.tier() == CompanionTier.HIGH)
+                    || handle.randomSprintJumpActive(now);
+            final boolean basicKiteTier = handle.has(CompanionAbility.DODGE)
+                    || handle.tier() == CompanionTier.MID;
+            if (handle.tier() == CompanionTier.LOW) {
+                // Trainee (LOW): cannot break out when surrounded/cornered (panics and likely dies!);
+                // when not yet surrounded, performs chaotic basic movement (retreat OR blunder into danger).
+                final boolean traineeSurrounded = immediateThreats.size() >= 2 || corneredNow;
+                if (traineeSurrounded) {
+                    navigator.brake(bot);
+                    handle.setLastAction("trainee panic (surrounded)");
+                } else if (distance < 6.5) {
+                    moveTraineeChaoticKite(handle, bot, visibleTarget, moveSpd, now);
+                    handle.setLastAction("trainee clumsy kite");
+                } else if (!holdFire && distance > preferred + 3.0) {
+                    navigator.moveToward(bot, visibleTarget.getLocation(), 3.0, moveSpd, 2,
+                            handle.randomSprintJumpActive(now), CompanionNavigator.NavPriority.COMBAT);
+                } else if (!navigator.hasActiveDodge(bot)) {
+                    navigator.brake(bot);
+                }
+            } else if (basicKiteTier && (distance < 9.0 || rangedDanger || holdFire)
                     && navigator.dodge(bot, nearbyThreats(bot, view, rangedDanger ? 22.0 : 12.0),
-                    preferred, movementSpeed(handle.tier()), handle.tier().dodgeReactionMillis(),
-                    threatClassifier(view, instaKill))) {
+                    preferred, moveSpd, handle.tier().dodgeReactionMillis(),
+                    threatClassifier(view, instaKill), allowBreakoutSprintJump)) {
                 handle.setLastAction(rangedDanger
                         ? "strafe " + targetName(visibleTarget)
                         : "dodge " + targetName(visibleTarget));
@@ -1257,13 +1317,17 @@ public final class CompanionBrain {
                 if (away.lengthSquared() > 0.001) {
                     away.normalize().multiply(3.5);
                     navigator.moveToward(bot, bot.getLocation().add(away), 1.0,
-                            movementSpeed(handle.tier()) * 0.95, 1);
+                            moveSpd * 0.95, 1, allowBreakoutSprintJump, CompanionNavigator.NavPriority.COMBAT);
                 }
             } else if (!holdFire && distance > preferred + 2.5) {
                 final Location flank = flankPosition(handle.slot(), bot.getLocation(),
                         visibleTarget.getLocation(), preferred);
-                navigator.moveToward(bot, flank, 2.2, movementSpeed(handle.tier()), 2,
-                        CompanionNavigator.NavPriority.COMBAT);
+                final boolean chaseSprintJump = (handle.tier() == CompanionTier.EXTREME
+                        || handle.tier() == CompanionTier.HIGH)
+                        ? (distance > 14.0)
+                        : handle.randomSprintJumpActive(now);
+                navigator.moveToward(bot, flank, 2.2, moveSpd, 2,
+                        chaseSprintJump, CompanionNavigator.NavPriority.COMBAT);
             } else if (!navigator.hasActiveDodge(bot)) {
                 navigator.brake(bot);
             }
@@ -1383,12 +1447,18 @@ public final class CompanionBrain {
         if (handle.has(CompanionAbility.FOLLOW_OWNER) && squadOwner != null) {
             final Location anchor = formationAnchor(handle.slot(), squadOwner.getLocation());
             final double distance = bot.getLocation().distance(anchor);
+            final boolean followSprintJump = (handle.tier() == CompanionTier.EXTREME
+                    || handle.tier() == CompanionTier.HIGH)
+                    ? (distance > 9.0)
+                    : handle.randomSprintJumpActive(now);
             if (handle.followToggle() && distance > 3.2) {
-                navigator.moveToward(bot, anchor, 2.0, movementSpeed(handle.tier()), 2);
+                navigator.moveToward(bot, anchor, 2.0, movementSpeed(handle, now), 2,
+                        followSprintJump, CompanionNavigator.NavPriority.COMBAT);
                 handle.setLastAction("follow " + squadOwner.getName());
                 return;
             } else if (!handle.followToggle() && distance > 28.0) {
-                navigator.moveToward(bot, anchor, 8.0, movementSpeed(handle.tier()), 3);
+                navigator.moveToward(bot, anchor, 8.0, movementSpeed(handle, now), 3,
+                        followSprintJump, CompanionNavigator.NavPriority.COMBAT);
                 handle.setLastAction("regroup " + squadOwner.getName());
                 return;
             }
@@ -4021,9 +4091,13 @@ public final class CompanionBrain {
         if (now < handle.nextShopAtMillis() || isDestinationBlockedByBlob(standPos, view)) {
             return false;
         }
-        if (bot.getLocation().distance(standPos) > 2.8) {
-            navigator.moveToward(bot, standPos, 0.8, movementSpeed(handle.tier()), 0,
-                    CompanionNavigator.NavPriority.OBJECTIVE);
+        final double distStand = bot.getLocation().distance(standPos);
+        if (distStand > 2.8) {
+            final boolean shopJump = (handle.tier() == CompanionTier.EXTREME || handle.tier() == CompanionTier.HIGH)
+                    ? (distStand > 10.0)
+                    : handle.randomSprintJumpActive(now);
+            navigator.moveToward(bot, standPos, 0.8, movementSpeed(handle, now), 0,
+                    shopJump, CompanionNavigator.NavPriority.OBJECTIVE);
             handle.setLastAction("go " + action);
             return true;
         }
@@ -4058,9 +4132,13 @@ public final class CompanionBrain {
         if (isDestinationBlockedByBlob(standPos, view)) {
             return false;
         }
-        if (bot.getLocation().distance(standPos) > 2.8) {
-            navigator.moveToward(bot, standPos, 0.8, movementSpeed(handle.tier()), 0,
-                    CompanionNavigator.NavPriority.OBJECTIVE);
+        final double distPerk = bot.getLocation().distance(standPos);
+        if (distPerk > 2.8) {
+            final boolean perkJump = (handle.tier() == CompanionTier.EXTREME || handle.tier() == CompanionTier.HIGH)
+                    ? (distPerk > 10.0)
+                    : handle.randomSprintJumpActive(now);
+            navigator.moveToward(bot, standPos, 0.8, movementSpeed(handle, now), 0,
+                    perkJump, CompanionNavigator.NavPriority.OBJECTIVE);
             handle.setLastAction("go perk " + perk.getId());
             return true;
         }
@@ -4436,13 +4514,175 @@ public final class CompanionBrain {
         CompanionWeaponInventory.selectWorstReplaceableSlot(actions, bot);
     }
 
+    /**
+     * Minecraft vanilla player movement speeds (base attribute {@code generic.movement_speed = 0.1}):
+     * Walk = 4.317 m/s (0.21585 b/t), Sprint = 5.612 m/s (0.2806 b/t), Sprint-Jump = 7.127 m/s.
+     * All tiers share vanilla player physics rather than artificial slow-walk handicaps;
+     * EXTREME &amp; HIGH sprint &amp; sprint-jump deliberately at optimal moments, while MID &amp; LOW
+     * mix flat walking/sprinting and random sprint-jumping unpredictably.
+     */
     private double movementSpeed(final CompanionTier tier) {
-        return switch (tier) {
-            case LOW -> 0.165;
-            case MID -> 0.195;
-            case HIGH -> 0.23;
-            case EXTREME -> 0.28;
-        };
+        return VANILLA_SPRINT_SPEED;
+    }
+
+    private double movementSpeed(final CompanionHandle handle, final long now) {
+        if (handle == null) {
+            return VANILLA_SPRINT_SPEED;
+        }
+        if (handle.tier() == CompanionTier.MID || handle.tier() == CompanionTier.LOW) {
+            return handle.randomWalkOnlyActive(now) ? VANILLA_WALK_SPEED : VANILLA_SPRINT_SPEED;
+        }
+        return VANILLA_SPRINT_SPEED;
+    }
+
+    /** Tracks armor/shotgun purchases by players and other bots so Trainee (LOW) bots can mimic them. */
+    private void observeSquadPurchasesForTraineeMimic(final GameView view, final long now) {
+        if (view == null) {
+            return;
+        }
+        for (final GamePlayer member : view.players()) {
+            if (member == null) {
+                continue;
+            }
+            final UUID uid = member.getUuid();
+            final ArmorTier tier = member.getArmorTier();
+            final int order = tier == null ? 0 : tier.getOrder();
+            final Integer prev = observedArmorOrderByPlayer.put(uid, order);
+            if (prev != null && order > prev) {
+                recentArmorPurchaseAtMillis = now;
+                recentArmorBuyerUuid = uid;
+            }
+            final Player online = Bukkit.getPlayer(uid);
+            if (online != null && online.isOnline() && ownsFamily(online, WeaponFamily.SHOTGUN)) {
+                if (observedShotgunOwners.add(uid) && view.round() >= 1) {
+                    recentShotgunPurchaseAtMillis = now;
+                    recentShotgunBuyerUuid = uid;
+                }
+            }
+        }
+    }
+
+    /**
+     * Trainee (LOW) imitation behavior: copies nearby players/bots buying armor, shotgun,
+     * or rolling the Lucky Chest — notably WITHOUT checking chest approach reservations or
+     * polite yielding, so trainees clumsily crowd/fight over the Lucky Chest just like beginners.
+     */
+    private boolean tryTraineeMimicBehavior(final CompanionHandle handle, final Player bot,
+                                            final GamePlayer gp, final GameView view,
+                                            final long now, final LivingEntity threat,
+                                            final boolean shoppingSpree) {
+        if (gp == null || now < handle.nextShopAtMillis() || hasAnyThreatWithinEdge(bot, view, 3.2)) {
+            return false;
+        }
+        final long gold = gp.getGold();
+        final double spd = movementSpeed(handle, now);
+        final boolean randJump = handle.randomSprintJumpActive(now);
+
+        // 1. Mimic Lucky Chest rolling (within 22s of another player/bot rolling — ignores chest reservation!)
+        if (isDoorOpen(view, DOOR_ROLLER_COASTER)
+                && recentChestOpenAtMillis > 0L && (now - recentChestOpenAtMillis) <= 22_000L
+                && !bot.getUniqueId().equals(recentChestOpenerUuid)) {
+            final long chestCost = view.session() == null
+                    ? (shoppingSpree ? 100L : 1_000L)
+                    : view.session().getLuckyChestCost(1_000L, now);
+            final ComponentDefinition chest = findComponent(view, ComponentType.LUCKY_CHEST,
+                    DEFAULT_LUCKY_CHEST_ID);
+            if (chest != null && gold >= chestCost) {
+                final Location stand = luckyChestStandLocation(bot.getWorld(), chest);
+                if (bot.getLocation().distance(stand) > 2.8) {
+                    navigator.moveToward(bot, stand, 0.8, spd, 0, randJump,
+                            CompanionNavigator.NavPriority.OBJECTIVE);
+                    handle.setLastAction("trainee mimic chest");
+                    return true;
+                }
+                // Deliberately does NOT check tryReserveChestApproach or whether someone else wants it!
+                tryOpenLuckyChest(handle, bot, gp, chest, now, shoppingSpree, "trainee mimic roll");
+                return true;
+            }
+        }
+
+        // 2. Mimic armor purchase (within 25s of another player/bot upgrading armor)
+        if (recentArmorPurchaseAtMillis > 0L && (now - recentArmorPurchaseAtMillis) <= 25_000L
+                && !bot.getUniqueId().equals(recentArmorBuyerUuid)) {
+            final ArmorTier nextArmor = ArmorTier.next(gp.getArmorTier());
+            if (nextArmor != null && gold >= nextArmor.getCost()) {
+                final ComponentDefinition armorShop = findComponent(view, ComponentType.ARMOR_SHOP,
+                        "real_armor_shop_parkentrance");
+                if (armorShop != null) {
+                    final Location stand = new Location(bot.getWorld(), 5.5, 71.0, 26.5);
+                    if (bot.getLocation().distance(stand) > 2.8) {
+                        navigator.moveToward(bot, stand, 0.8, spd, 0, randJump,
+                                CompanionNavigator.NavPriority.OBJECTIVE);
+                        handle.setLastAction("trainee mimic armor");
+                        return true;
+                    }
+                    faceTarget(bot, blockCenter(bot, armorShop.trigger()));
+                    actions.useComponent(bot, armorShop.id());
+                    ServerPlayerInput.syncEquipment(bot);
+                    navigator.brake(bot);
+                    handle.setNextShopAtMillis(now + 1_500L);
+                    handle.setLastAction("trainee buy " + nextArmor.getId());
+                    return true;
+                }
+            }
+        }
+
+        // 3. Mimic early Shotgun purchase (within 25s of another player/bot buying shotgun)
+        if (recentShotgunPurchaseAtMillis > 0L && (now - recentShotgunPurchaseAtMillis) <= 25_000L
+                && !bot.getUniqueId().equals(recentShotgunBuyerUuid)
+                && !ownsFamily(bot, WeaponFamily.SHOTGUN) && gold >= 500L) {
+            ComponentDefinition shotgun = findComponent(view, ComponentType.WEAPON_SHOP,
+                    "real_shotgun_shop_parkentrance");
+            if (shotgun == null) {
+                shotgun = nearestComponent(bot, view, ComponentType.WEAPON_SHOP, "shotgun");
+            }
+            if (shotgun != null) {
+                final Location stand = new Location(bot.getWorld(), 4.5, 71.0, -3.5);
+                if (bot.getLocation().distance(stand) > 2.8) {
+                    navigator.moveToward(bot, stand, 0.8, spd, 0, randJump,
+                            CompanionNavigator.NavPriority.OBJECTIVE);
+                    handle.setLastAction("trainee mimic shotgun");
+                    return true;
+                }
+                faceTarget(bot, blockCenter(bot, shotgun.trigger()));
+                actions.useComponent(bot, shotgun.id());
+                ServerPlayerInput.syncEquipment(bot);
+                navigator.brake(bot);
+                handle.setNextShopAtMillis(now + 1_500L);
+                handle.setLastAction("trainee buy shotgun");
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Trainee (LOW) clumsy movement: ~65% backs away from the threat, ~35% veers wildly or
+     * blunders straight toward the side/mob — never executes structured breakout.
+     */
+    private void moveTraineeChaoticKite(final CompanionHandle handle, final Player bot,
+                                        final LivingEntity threat, final double speed, final long now) {
+        final Location botLoc = bot.getLocation();
+        final Location mobLoc = threat.getLocation();
+        double angle;
+        if (now < handle.traineeStrafeUntilMillis() && !Double.isNaN(handle.traineeStrafeAngle())) {
+            angle = handle.traineeStrafeAngle();
+        } else {
+            final double awayAngle = Math.atan2(botLoc.getZ() - mobLoc.getZ(),
+                    botLoc.getX() - mobLoc.getX());
+            final ThreadLocalRandom rng = ThreadLocalRandom.current();
+            if (rng.nextInt(100) < 65) {
+                // Clumsy retreat with +/- 35 deg drift
+                angle = awayAngle + Math.toRadians((rng.nextDouble() - 0.5) * 70.0);
+            } else {
+                // Panicked blunder: random direction (may even run sideways or head-first into danger!)
+                angle = rng.nextDouble() * Math.PI * 2.0;
+            }
+            handle.setTraineeStrafe(angle, now + 900L + rng.nextLong(700L));
+        }
+        final Location dest = botLoc.clone().add(Math.cos(angle) * 3.5, 0.0, Math.sin(angle) * 3.5);
+        navigator.moveToward(bot, dest, 1.0, speed, 1,
+                handle.randomSprintJumpActive(now), CompanionNavigator.NavPriority.COMBAT);
     }
 
     private Location formationAnchor(final int slot, final Location center) {

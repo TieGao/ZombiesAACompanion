@@ -309,23 +309,21 @@ final class CompanionLuckyChestHelper {
                     || claimLabel.contains("闪电棒")
                     || claimLabel.contains("lightning");
             if (supportHealer) {
-                // Support healer prefers HEAL; never overwrite HEAL with Lightning Rod
-                if (isLightning && gp.getSkill() == SkillType.HEAL) {
-                    return -1;
-                }
-                if (!isLightning && gp.getSkill() == SkillType.HEAL) {
+                // Support healer prefers HEAL; never overwrite HEAL with Lightning Rod,
+                // and discard unneeded duplicate HEAL.
+                if (gp.getSkill() == SkillType.HEAL) {
                     return -1;
                 }
             } else {
+                // DPS bots discard unneeded HEAL once holding Lightning Rod,
+                // but ALWAYS claim a duplicate Lightning Rod to reset its cooldown!
                 if (!isLightning && gp.getSkill() == SkillType.LIGHTNING_ROD) {
-                    return -1;
-                }
-                if (isLightning && gp.getSkill() == SkillType.LIGHTNING_ROD) {
                     return -1;
                 }
             }
             return bot.getInventory().getHeldItemSlot();
         }
+        // Duplicate owned firearm: switch to that weapon's hotbar slot and claim to refill full ammo!
         for (int slot = 1; slot <= 3; slot++) {
             final WeaponType existing = actions.weaponOf(bot.getInventory().getItem(slot));
             if (existing != null && existing.getFamily() == rewardFamily) {

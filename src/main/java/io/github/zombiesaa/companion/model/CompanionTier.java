@@ -11,11 +11,11 @@ import java.util.Set;
  */
 public enum CompanionTier {
     LOW("low", "Low / Trainee", "低档 / 见习",
-            8.5, 650L, 14, 0.10, 900L, 1000L,
+            6.0, 650L, 14, 0.25, 900L, 1000L,
             EnumSet.of(CompanionAbility.FOLLOW_OWNER, CompanionAbility.SHOOT,
                     CompanionAbility.AUTO_RELOAD, CompanionAbility.FOLLOW_ORDERS)),
     MID("mid", "Mid / Skilled", "中档 / 熟练",
-            5.0, 420L, 8, 0.35, 650L, 750L,
+            3.5, 420L, 8, 0.55, 650L, 750L,
             EnumSet.of(CompanionAbility.FOLLOW_OWNER, CompanionAbility.SHOOT,
                     CompanionAbility.AUTO_RELOAD, CompanionAbility.FOLLOW_ORDERS,
                     CompanionAbility.HEADSHOT, CompanionAbility.WEAPON_SWITCH,
@@ -23,7 +23,7 @@ public enum CompanionTier {
                     CompanionAbility.REPAIR_WINDOWS, CompanionAbility.OPEN_DOORS,
                     CompanionAbility.AUTO_REFILL)),
     HIGH("high", "High / Elite", "高档 / 精英",
-            2.6, 260L, 4, 0.65, 420L, 480L,
+            1.8, 260L, 4, 0.80, 420L, 480L,
             EnumSet.of(CompanionAbility.FOLLOW_OWNER, CompanionAbility.SHOOT,
                     CompanionAbility.AUTO_RELOAD, CompanionAbility.FOLLOW_ORDERS,
                     CompanionAbility.HEADSHOT, CompanionAbility.WEAPON_SWITCH,

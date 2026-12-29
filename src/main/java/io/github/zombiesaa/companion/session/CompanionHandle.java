@@ -73,6 +73,11 @@ public final class CompanionHandle {
     private Location powerUpJumpAnchor;
     private int powerUpSameSpotJumps;
     private boolean powerUpWasAirborne;
+    private long nextSprintModeRollAtMillis;
+    private boolean randomSprintJumpMode;
+    private boolean randomWalkOnlyMode;
+    private double traineeStrafeAngle = Double.NaN;
+    private long traineeStrafeUntilMillis;
 
     public record RememberedPowerUp(UUID entityId, Location location, Material material,
                                     long firstSeenAtMillis) {
@@ -577,6 +582,41 @@ public final class CompanionHandle {
         this.committedHuntGoal = null;
         this.committedHuntTargetId = null;
         this.huntCommitUntilMillis = 0L;
+    }
+
+    public boolean randomSprintJumpActive(final long now) {
+        rollRandomMovementHabit(now);
+        return randomSprintJumpMode;
+    }
+
+    public boolean randomWalkOnlyActive(final long now) {
+        rollRandomMovementHabit(now);
+        return randomWalkOnlyMode;
+    }
+
+    private void rollRandomMovementHabit(final long now) {
+        if (now < nextSprintModeRollAtMillis) {
+            return;
+        }
+        final java.util.concurrent.ThreadLocalRandom rng = java.util.concurrent.ThreadLocalRandom.current();
+        nextSprintModeRollAtMillis = now + 2_200L + rng.nextLong(2_600L);
+        final int roll = rng.nextInt(100);
+        // Randomly alternate between flat sprinting, sporadic sprint-jumping, and casual walking
+        randomSprintJumpMode = roll < 38;
+        randomWalkOnlyMode = roll >= 78;
+    }
+
+    public double traineeStrafeAngle() {
+        return traineeStrafeAngle;
+    }
+
+    public long traineeStrafeUntilMillis() {
+        return traineeStrafeUntilMillis;
+    }
+
+    public void setTraineeStrafe(final double angle, final long untilMillis) {
+        this.traineeStrafeAngle = angle;
+        this.traineeStrafeUntilMillis = untilMillis;
     }
 
     public boolean updateStage(final String newStage, final long now) {
