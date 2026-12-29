@@ -1189,12 +1189,12 @@ public final class CompanionBrain {
             }
         }
 
-        // 3. Shopping Spree high-priority rush (open Roller Coaster door & roll Lucky Chest)
+        // 3. Shopping Spree high-priority rush (STRICTLY pre-R40! Never rush Lucky Chest in R40+ late game!)
         // Roll whenever missing core loadout OR missing a 2nd chest DPS weapon (Rainbow / Gold Digger / DBSG)!
         final boolean spreeUsefulForRole = !handle.isSupportHealer()
                 ? (!hasGraduatedLoadout(bot, gp) || !CompanionWeaponInventory.hasGraduatedWeapons(actions, bot))
                 : (!CompanionWeaponInventory.hasGraduatedWeapons(actions, bot) || gp.getSkill() != SkillType.HEAL);
-        if (shoppingSpree && handle.has(CompanionAbility.LUCKY_CHEST) && spreeUsefulForRole) {
+        if (round < 40 && shoppingSpree && handle.has(CompanionAbility.LUCKY_CHEST) && spreeUsefulForRole) {
             if (tryShoppingSpreeRush(handle, bot, gp, view, now, visibleTarget, holdFire)) {
                 announceStage(handle, bot, gp, view, now,
                         coasterOpenNow ? "购物狂潮：狂抽幸运箱" : "购物狂潮：开过山车门");
@@ -3548,7 +3548,7 @@ public final class CompanionBrain {
         final boolean wantOptionalEarlyChest = handle.isSupportHealer()
                 ? (round < 25 && gp.getSkill() != SkillType.HEAL)
                 : (earlyChestWindow && !hasGraduatedLoadout(bot, gp));
-        final boolean needChestRoll = !hasZapperNow || wantOptionalEarlyChest;
+        final boolean needChestRoll = round < 40 && (!hasZapperNow || wantOptionalEarlyChest);
         if (handle.has(CompanionAbility.LUCKY_CHEST) && needChestRoll) {
             // Do not fight with urgent main-gun ammo refill! Finish refilling before rolling again.
             if (handle.has(CompanionAbility.AUTO_REFILL)
