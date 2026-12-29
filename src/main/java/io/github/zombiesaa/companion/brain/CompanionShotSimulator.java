@@ -191,6 +191,46 @@ final class CompanionShotSimulator {
                 }
             }
         }
+
+        // Wall-wedged Slime / MagmaCube (or wide mob) multi-face / corner probe:
+        // When a large Blob is half-stuck inside a wall, its center axis is occluded, so probe
+        // all 4 horizontal corners + 4 face midpoints of its bounding box across multiple heights
+        // to lock onto whichever protruding part is exposed!
+        if (target instanceof org.bukkit.entity.Slime || target.getWidth() >= 1.1) {
+            final double inset = Math.min(0.18, Math.min(box.getWidthX(), box.getWidthZ()) * 0.15);
+            final double minX = box.getMinX() + inset;
+            final double maxX = box.getMaxX() - inset;
+            final double midX = box.getCenterX();
+            final double minZ = box.getMinZ() + inset;
+            final double maxZ = box.getMaxZ() - inset;
+            final double midZ = box.getCenterZ();
+            final double[][] xzProbes = {
+                    {Math.max(minX, Math.min(maxX, eye.getX())), Math.max(minZ, Math.min(maxZ, eye.getZ()))},
+                    {minX, midZ}, {maxX, midZ}, {midX, minZ}, {midX, maxZ},
+                    {minX, minZ}, {minX, maxZ}, {maxX, minZ}, {maxX, maxZ}
+            };
+            final double[] yRatios = {0.50, 0.72, 0.28, 0.86, 0.15};
+            for (final double yr : yRatios) {
+                final double py = box.getMinY() + (box.getMaxY() - box.getMinY()) * yr;
+                for (final double[] xz : xzProbes) {
+                    final Location aim = new Location(base.getWorld(), xz[0], py, xz[1]);
+                    final Vector diff = aim.toVector().subtract(eye.toVector());
+                    final double dist = diff.length();
+                    if (dist > range) {
+                        continue;
+                    }
+                    if (dist < 0.25) {
+                        return aim;
+                    }
+                    final Vector dir = diff.multiply(1.0 / dist);
+                    final double blockDist = firstOccludingBlockDistance(bot.getWorld(), eye, dir, dist + 0.25);
+                    final RayTraceResult boxHit = expanded.rayTrace(eye.toVector(), dir, Math.min(range, blockDist));
+                    if (boxHit != null) {
+                        return aim;
+                    }
+                }
+            }
+        }
         return null;
     }
 

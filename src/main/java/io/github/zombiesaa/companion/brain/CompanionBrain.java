@@ -2972,7 +2972,9 @@ public final class CompanionBrain {
                 .filter(e -> e != null && e.isValid() && !e.isDead()
                         && e.getWorld().equals(bot.getWorld()))
                 .filter(e -> e.getLocation().distanceSquared(bot.getLocation()) <= 40.0 * 40.0)
-                .filter(bot::hasLineOfSight)
+                .filter(e -> bot.hasLineOfSight(e)
+                        || (e instanceof Slime
+                        && CompanionShotSimulator.findBestAimPoint(bot, e, 32.0, 0.35, false) != null))
                 .filter(e -> isWithinPerception(bot, lookDir, halfFovCos, e))
                 .filter(e -> !shouldHoldFireForBlob(e, bot, view, instaKill))
                 .filter(e -> !isShotBlockedByProtectedBlob(bot,
@@ -3066,10 +3068,15 @@ public final class CompanionBrain {
                 final Entity target = Bukkit.getEntity(handle.committedHuntTargetId());
                 if (!(target instanceof LivingEntity living) || !living.isValid() || living.isDead()) {
                     valid = false;
-                } else if (bot.hasLineOfSight(living)
-                        && living.getLocation().distanceSquared(bot.getLocation()) <= 36.0 * 36.0) {
-                    // Already in LOS (just outside current FOV) -> turn toward it so next tick shoots immediately!
-                    faceTarget(bot, living.getEyeLocation());
+                } else if (living.getLocation().distanceSquared(bot.getLocation()) <= 36.0 * 36.0
+                        && (bot.hasLineOfSight(living)
+                        || (living instanceof Slime
+                        && CompanionShotSimulator.findBestAimPoint(bot, living, 32.0, 0.35, false) != null))) {
+                    // Already shootable (just outside current FOV or protruding from a wall) -> turn toward it immediately!
+                    final Location lookAt = living instanceof Slime
+                            ? CompanionShotSimulator.findBestAimPoint(bot, living, 32.0, 0.35, false)
+                            : living.getEyeLocation();
+                    faceTarget(bot, lookAt != null ? lookAt : living.getEyeLocation());
                     handle.clearHuntCommit();
                     return true;
                 }
@@ -3086,16 +3093,53 @@ public final class CompanionBrain {
         }
         final Location windowTrigger = findNearestUnlockedWindowTrigger(bot, view, straggler.getLocation(), 7.0);
         final Location goal;
-        if (windowTrigger != null) {
+        final long commitMs;
+        if (straggler instanceof Slime) {
+            // Slime / Magma Blobs can wedge half-inside walls/shops: rotate across multiple standable
+            // firing angles & distances every 2.5s so bots actively probe for an unobstructed shot angle!
+            goal = pickBlobProbePosition(handle.slot(), bot, straggler, now);
+            commitMs = 2_500L;
+        } else if (windowTrigger != null) {
             goal = windowTrigger;
+            commitMs = HUNT_COMMIT_MILLIS;
         } else if (useFlank) {
             goal = flankPosition(handle.slot(), bot.getLocation(), straggler.getLocation(), 5.0);
+            commitMs = HUNT_COMMIT_MILLIS;
         } else {
             goal = straggler.getLocation();
+            commitMs = HUNT_COMMIT_MILLIS;
         }
-        handle.commitHuntGoal(goal, straggler.getUniqueId(), now + HUNT_COMMIT_MILLIS);
-        navigator.moveToward(bot, goal, windowTrigger != null ? 2.0 : 3.0, speed, goalRange);
+        handle.commitHuntGoal(goal, straggler.getUniqueId(), now + commitMs);
+        navigator.moveToward(bot, goal, (windowTrigger != null && !(straggler instanceof Slime)) ? 2.0 : 2.2,
+                speed, goalRange);
         return true;
+    }
+
+    /**
+     * Picks a standable firing-angle probe position around a potentially wall-wedged Slime/Magma Blob,
+     * cycling through 8 angles &amp; multiple distances over time so bots never stall staring at one wall.
+     */
+    private Location pickBlobProbePosition(final int slot, final Player bot,
+                                           final LivingEntity blob, final long now) {
+        final Location blobLoc = blob.getLocation();
+        final Location botLoc = bot.getLocation();
+        final int phase = (int) ((now / 2_500L) + slot * 3L);
+        final double[] radii = {3.2, 5.2, 7.5};
+        final double radius = radii[Math.floorMod(phase / 4, radii.length)];
+        for (int attempt = 0; attempt < 8; attempt++) {
+            final double angle = Math.toRadians(((phase + attempt) % 8) * 45.0);
+            final double cx = blobLoc.getX() + Math.cos(angle) * radius;
+            final double cz = blobLoc.getZ() + Math.sin(angle) * radius;
+            final Location cand = new Location(blobLoc.getWorld(), cx, Math.floor(botLoc.getY()), cz);
+            if (cand.distanceSquared(botLoc) < 2.2 * 2.2) {
+                continue; // Pick a genuinely different spot from where we're currently stuck
+            }
+            if (CompanionPathfinder.canStandAt(blobLoc.getWorld(),
+                    cand.getBlockX(), cand.getBlockY(), cand.getBlockZ(), java.util.Set.of())) {
+                return cand;
+            }
+        }
+        return flankPosition(slot, botLoc, blobLoc, 4.5);
     }
 
     private Location findNearestUnlockedWindowTrigger(final Player bot, final GameView view,
