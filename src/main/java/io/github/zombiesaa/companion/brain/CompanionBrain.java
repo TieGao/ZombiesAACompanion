@@ -651,6 +651,7 @@ public final class CompanionBrain {
         handle.setLastAction("idle");
         handle.observeKills(gp.getKills(), now);
         final int round = view == null ? 0 : view.round();
+        handle.onRoundObserved(round);
         final Player squadOwner = owner(bot, view, handle.ownerId());
         final boolean shoppingSpree = view.session() != null
                 && view.session().isPowerUpActive(PowerUpType.SHOPPING_SPREE, now);
@@ -2070,8 +2071,10 @@ public final class CompanionBrain {
             if (h.isSupportHealer()) {
                 existingHealer = h;
             }
-            // Use WEAPON-ONLY score (independent of kill count) so the top-kills DPS carry is never misclassified
-            final double weaponScore = CompanionWeaponInventory.weaponOnlyPowerScore(actions, bot, gp);
+            // Use WEAPON-ONLY score (independent of kill count) so the top-kills DPS carry is never misclassified;
+            // add a small tie-breaker if the bot already bought QUICK_FIRE so we avoid wasting gold replacing perks.
+            final double weaponScore = CompanionWeaponInventory.weaponOnlyPowerScore(actions, bot, gp)
+                    + (gp.hasPerk(PerkType.QUICK_FIRE) ? 35.0 : 0.0);
             if (allowHealerRole && !h.isSupportHealer() && h.chestDesire() <= 0 && !hasZapper && !weaponGrad
                     && firstZeroDesireCandidate == null) {
                 firstZeroDesireCandidate = h;
@@ -3168,7 +3171,9 @@ public final class CompanionBrain {
         }
 
         // Stage 7: Bumper Cars Perks!
-        // - Support Healer: Quick Revive -> Frozen Bullets -> Extra Health 1..4 (NEVER Quick Fire / Ultimate perk!)
+        // - Support Healer: Frozen Bullets -> Quick Revive -> Extra Health 1..4 (NEVER Quick Fire / Ultimate perk!)
+        //   If all 3 perk slots are already full because the bot bought Quick Fire / Speed earlier,
+        //   safely replace ONLY Quick Fire / Speed (NEVER Extra Health!).
         // - Standard DPS: Quick Fire -> Extra Health 1..4
         final boolean hasQuickRevive = gp.hasPerk(PerkType.QUICK_REVIVE);
         final boolean hasFrozenBullets = gp.hasPerk(PerkType.FROZEN_BULLETS);
@@ -3176,19 +3181,25 @@ public final class CompanionBrain {
         final int extraHealthTier = gp.getPerkTier(PerkType.EXTRA_HEALTH);
         if (handle.isSupportHealer()) {
             final boolean hasFreePerkSlot = gp.getPerks().size() < GamePlayer.MAX_PERKS;
+            final PerkType unwantedHealerPerk = gp.hasPerk(PerkType.QUICK_FIRE) ? PerkType.QUICK_FIRE
+                    : (gp.hasPerk(PerkType.SPEED) ? PerkType.SPEED : null);
             PerkType healerPerk = null;
+            PerkType replacePerk = null;
             long healerPerkCost = Long.MAX_VALUE;
             String healerStageLabel = null;
-            if (!hasQuickRevive && hasFreePerkSlot) {
-                healerPerk = PerkType.QUICK_REVIVE;
-                healerPerkCost = PerkType.QUICK_REVIVE.getBaseCost();
-                healerStageLabel = "奶妈位：购买快速复活";
-            } else if (!hasFrozenBullets && hasFreePerkSlot) {
+            if (!hasFrozenBullets && (hasFreePerkSlot || unwantedHealerPerk != null)) {
                 healerPerk = PerkType.FROZEN_BULLETS;
+                replacePerk = hasFreePerkSlot ? null : unwantedHealerPerk;
                 healerPerkCost = PerkType.FROZEN_BULLETS.getBaseCost();
                 healerStageLabel = "奶妈位：购买冰冻子弹";
-            } else if (extraHealthTier < 4 && (extraHealthTier > 0 || hasFreePerkSlot)) {
+            } else if (!hasQuickRevive && (hasFreePerkSlot || unwantedHealerPerk != null)) {
+                healerPerk = PerkType.QUICK_REVIVE;
+                replacePerk = hasFreePerkSlot ? null : unwantedHealerPerk;
+                healerPerkCost = PerkType.QUICK_REVIVE.getBaseCost();
+                healerStageLabel = "奶妈位：购买快速复活";
+            } else if (extraHealthTier < 4 && (extraHealthTier > 0 || hasFreePerkSlot || unwantedHealerPerk != null)) {
                 healerPerk = PerkType.EXTRA_HEALTH;
+                replacePerk = (extraHealthTier > 0 || hasFreePerkSlot) ? null : unwantedHealerPerk;
                 healerPerkCost = extraHealthNextCost(extraHealthTier);
                 healerStageLabel = "奶妈位：升级额外生命 (" + (extraHealthTier + 1) + "/4)";
             }
@@ -3201,16 +3212,22 @@ public final class CompanionBrain {
                             aimAndShoot(handle, bot, gp, view, threat, now);
                         }
                         announceStage(handle, bot, gp, view, now, healerStageLabel);
-                        return approachAndBuyPerk(handle, bot, view, vending, healerPerk, now);
+                        return approachAndBuyPerk(handle, bot, gp, view, vending, healerPerk, replacePerk, now);
                     }
                 }
                 return false;
             }
         } else if (!hasQuickFire || extraHealthTier < 4) {
+            final boolean hasFreePerkSlot = gp.getPerks().size() < GamePlayer.MAX_PERKS;
+            final PerkType unwantedDpsPerk = gp.hasPerk(PerkType.SPEED) ? PerkType.SPEED
+                    : (gp.hasPerk(PerkType.FROZEN_BULLETS) ? PerkType.FROZEN_BULLETS : null);
             final PerkType wantedPerk = !hasQuickFire ? PerkType.QUICK_FIRE : PerkType.EXTRA_HEALTH;
+            final PerkType replacePerk = (hasFreePerkSlot
+                    || (wantedPerk == PerkType.EXTRA_HEALTH && extraHealthTier > 0)) ? null : unwantedDpsPerk;
             final long perkCost = !hasQuickFire ? PerkType.QUICK_FIRE.getBaseCost()
                     : extraHealthNextCost(extraHealthTier);
-            if (gold >= perkCost) {
+            if (gold >= perkCost && (hasFreePerkSlot || (wantedPerk == PerkType.EXTRA_HEALTH && extraHealthTier > 0)
+                    || replacePerk != null)) {
                 final ComponentDefinition vending = findComponent(view,
                         ComponentType.PERK_VENDING, "real_perk_vending_bumper");
                 if (vending != null) {
@@ -3219,10 +3236,50 @@ public final class CompanionBrain {
                     }
                     announceStage(handle, bot, gp, view, now,
                             !hasQuickFire ? "碰碰车：购买快速射击" : "碰碰车：升级额外生命 (" + (extraHealthTier + 1) + "/4)");
-                    return approachAndBuyPerk(handle, bot, view, vending, wantedPerk, now);
+                    return approachAndBuyPerk(handle, bot, gp, view, vending, wantedPerk, replacePerk, now);
                 }
             }
             return false;
+        }
+
+        // Stage 7.5: Pre-R40 DPS Weapon Core Back-Fill!
+        // Guarantee EVERY AI enters R40 with Zapper + at least one strong chest secondary
+        // (Rainbow Rifle > Gold Digger > Double Barrel Shotgun) instead of stuck on Pistol/Shotgun!
+        // Uses probabilistic chestDesire (recovers +10/round, down to -5) and forces completion at R28+.
+        final boolean hasGradWeaponsNow = CompanionWeaponInventory.hasGraduatedWeapons(actions, bot);
+        final boolean hasTopSecondary = ownsFamily(bot, WeaponFamily.RAINBOW_RIFLE)
+                || ownsFamily(bot, WeaponFamily.GOLD_DIGGER);
+        if (round < 40 && handle.has(CompanionAbility.LUCKY_CHEST) && gold >= 1_000L) {
+            final boolean needBackfillWeapon = !hasGradWeaponsNow
+                    && (round >= 28 || handle.wantsChestRollThisRound(round));
+            final boolean wantUpgradeDbsgToTop = hasGradWeaponsNow && !hasTopSecondary
+                    && round < 36 && gold >= 2_500L && handle.chestDesire() >= 40
+                    && handle.wantsChestRollThisRound(round);
+            if (needBackfillWeapon || wantUpgradeDbsgToTop) {
+                final ComponentDefinition chest = findComponent(view, ComponentType.LUCKY_CHEST,
+                        DEFAULT_LUCKY_CHEST_ID);
+                if (chest != null) {
+                    final ChestState chestState = inspectLuckyChest(bot.getWorld(), view, chest, now);
+                    final Location stand = luckyChestStandLocation(bot.getWorld(), chest);
+                    if (chestState.state() == ChestVisualState.IDLE
+                            && !isDestinationBlockedByBlob(stand, view)
+                            && tryReserveChestApproach(chest.id(), bot,
+                            bot.getLocation().distanceSquared(stand), now)) {
+                        if (threat != null && handle.has(CompanionAbility.SHOOT)) {
+                            aimAndShoot(handle, bot, gp, view, threat, now);
+                        }
+                        announceStage(handle, bot, gp, view, now,
+                                !hasGradWeaponsNow ? "补抽成型副武器 (彩虹/矿枪/双管)" : "补抽彩虹步枪/黄金矿枪");
+                        if (bot.getLocation().distance(stand) > 2.8) {
+                            navigator.moveToward(bot, stand, 0.8, movementSpeed(handle.tier()), 0);
+                            handle.setLastAction("backfill lucky chest");
+                            return true;
+                        }
+                        tryOpenLuckyChest(handle, bot, gp, chest, now, false, "backfill lucky chest");
+                        return true;
+                    }
+                }
+            }
         }
 
         // Stage 8: Upgrade Rainbow Rifle -> III, Gold Digger -> V, DBSG -> III
@@ -3272,7 +3329,7 @@ public final class CompanionBrain {
                         aimAndShoot(handle, bot, gp, view, threat, now);
                     }
                     announceStage(handle, bot, gp, view, now, "碰碰车：升级额外生命 5 阶");
-                    return approachAndBuyPerk(handle, bot, view, vending, PerkType.EXTRA_HEALTH, now);
+                    return approachAndBuyPerk(handle, bot, gp, view, vending, PerkType.EXTRA_HEALTH, null, now);
                 }
             }
             return false;
@@ -3304,7 +3361,7 @@ public final class CompanionBrain {
                 if (!ultEnabled && !gp.hasPerk(PerkType.QUICK_REVIVE) && gp.getPerks().size() < GamePlayer.MAX_PERKS
                         && gold >= PerkType.QUICK_REVIVE.getBaseCost()) {
                     announceStage(handle, bot, gp, view, now, "碰碰车：购买快速复活");
-                    return approachAndBuyPerk(handle, bot, view, vending, PerkType.QUICK_REVIVE, now);
+                    return approachAndBuyPerk(handle, bot, gp, view, vending, PerkType.QUICK_REVIVE, null, now);
                 }
                 final int ultTier = gp.getPerkTier(PerkType.ULTIMATE);
                 final long ehCost = extraHealthTier < PerkType.EXTRA_HEALTH.maxTier()
@@ -3321,6 +3378,15 @@ public final class CompanionBrain {
                     nextCost = ultCost;
                 }
                 if (nextCost < Long.MAX_VALUE && gold >= nextCost) {
+                    final PerkType replaceForEndgame = (nextEndgamePerk == PerkType.ULTIMATE
+                            && ultTier == 0 && gp.getPerks().size() >= GamePlayer.MAX_PERKS)
+                            ? (gp.hasPerk(PerkType.QUICK_REVIVE) ? PerkType.QUICK_REVIVE
+                            : (gp.hasPerk(PerkType.SPEED) ? PerkType.SPEED : null))
+                            : null;
+                    if (nextEndgamePerk == PerkType.ULTIMATE && ultTier == 0
+                            && gp.getPerks().size() >= GamePlayer.MAX_PERKS && replaceForEndgame == null) {
+                        return false;
+                    }
                     if (threat != null && handle.has(CompanionAbility.SHOOT)) {
                         aimAndShoot(handle, bot, gp, view, threat, now);
                     }
@@ -3328,7 +3394,7 @@ public final class CompanionBrain {
                             nextEndgamePerk == PerkType.ULTIMATE
                                     ? "碰碰车：升级终极增益 (" + (ultTier + 1) + "/5)"
                                     : "碰碰车：升级额外生命 (" + (extraHealthTier + 1) + "/10)");
-                    return approachAndBuyPerk(handle, bot, view, vending, nextEndgamePerk, now);
+                    return approachAndBuyPerk(handle, bot, gp, view, vending, nextEndgamePerk, replaceForEndgame, now);
                 }
             }
         }
@@ -3909,10 +3975,15 @@ public final class CompanionBrain {
         return true;
     }
 
-    /** Walks to Bumper Cars Perk Vending (15.5, 71, -6.5), opens GUI, clicks the perk slot, and closes. */
+    /**
+     * Walks to Bumper Cars Perk Vending (15.5, 71, -6.5), opens GUI, clicks the perk slot,
+     * and if all 3 perk slots are full and {@code replacePerk} is specified (NEVER EXTRA_HEALTH!),
+     * clicks the matching slot in PerkReplacementMenu (slots 11/13/15 in PerkType.values() order).
+     */
     private boolean approachAndBuyPerk(final CompanionHandle handle, final Player bot,
-                                       final GameView view, final ComponentDefinition vending,
-                                       final PerkType perk, final long now) {
+                                       final GamePlayer gp, final GameView view,
+                                       final ComponentDefinition vending, final PerkType perk,
+                                       final PerkType replacePerk, final long now) {
         final Location standPos = new Location(bot.getWorld(), 15.5, 71.0, -6.5);
         if (isDestinationBlockedByBlob(standPos, view)) {
             return false;
@@ -3929,6 +4000,22 @@ public final class CompanionBrain {
             navigator.brake(bot);
             handle.setLastAction("wait perk " + perk.getId());
             return true;
+        }
+        // Never waste gold replacing Extra Health!
+        final PerkType safeReplace = replacePerk == PerkType.EXTRA_HEALTH ? null : replacePerk;
+        int replaceSlot = -1;
+        if (safeReplace != null && gp != null && gp.getPerks().size() >= GamePlayer.MAX_PERKS
+                && gp.hasPerk(safeReplace)) {
+            int idx = 0;
+            for (final PerkType p : PerkType.values()) {
+                if (gp.hasPerk(p)) {
+                    if (p == safeReplace) {
+                        replaceSlot = 11 + idx * 2;
+                        break;
+                    }
+                    idx++;
+                }
+            }
         }
         faceTarget(bot, blockCenter(bot, vending.trigger()));
         actions.useComponent(bot, vending.id());
@@ -3948,6 +4035,15 @@ public final class CompanionBrain {
                         invView, InventoryType.SlotType.CONTAINER, rawSlot,
                         ClickType.LEFT, InventoryAction.PICKUP_ALL);
                 Bukkit.getPluginManager().callEvent(click);
+                if (replaceSlot >= 0) {
+                    final InventoryView replaceView = bot.getOpenInventory();
+                    if (replaceView != null && replaceView.getTopInventory().getSize() >= 27) {
+                        final InventoryClickEvent replaceClick = new InventoryClickEvent(
+                                replaceView, InventoryType.SlotType.CONTAINER, replaceSlot,
+                                ClickType.LEFT, InventoryAction.PICKUP_ALL);
+                        Bukkit.getPluginManager().callEvent(replaceClick);
+                    }
+                }
                 bot.closeInventory();
             }
         }

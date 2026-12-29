@@ -53,6 +53,8 @@ public final class CompanionHandle {
     private boolean economyYielding;
     private long lastYieldShotAtMillis;
     private int chestDesire = 80;
+    private int lastDesireRecoveryRound = -1;
+    private boolean rollDesireAcceptedThisRound = true;
     private String lastScoredChestReveal = "";
     private String stage = "前期发育";
     private String lastAnnouncedStage = "";
@@ -443,7 +445,35 @@ public final class CompanionHandle {
     }
 
     public void adjustChestDesire(final int delta) {
-        this.chestDesire = Math.max(0, Math.min(100, this.chestDesire + delta));
+        this.chestDesire = Math.max(-5, Math.min(100, this.chestDesire + delta));
+    }
+
+    /**
+     * Called once per tick with the current round: recovers +10 chest desire on every new
+     * round (up to 100) and rolls a per-round probabilistic willingness check based on
+     * {@link #chestDesire} (0..100%).
+     */
+    public void onRoundObserved(final int round) {
+        if (round <= 0 || round == lastDesireRecoveryRound) {
+            return;
+        }
+        if (lastDesireRecoveryRound > 0 && round > lastDesireRecoveryRound) {
+            adjustChestDesire(10);
+        }
+        lastDesireRecoveryRound = round;
+        if (chestDesire <= 0) {
+            rollDesireAcceptedThisRound = false;
+        } else if (chestDesire >= 100) {
+            rollDesireAcceptedThisRound = true;
+        } else {
+            rollDesireAcceptedThisRound = java.util.concurrent.ThreadLocalRandom.current()
+                    .nextInt(100) < chestDesire;
+        }
+    }
+
+    public boolean wantsChestRollThisRound(final int round) {
+        onRoundObserved(round);
+        return chestDesire > 0 && rollDesireAcceptedThisRound;
     }
 
     public boolean markChestRevealScored(final String revealKey) {
