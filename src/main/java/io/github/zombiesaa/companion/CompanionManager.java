@@ -729,7 +729,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         }
     }
 
-    private void syncAllCompanionPrefixes() {
+    public void syncAllCompanionPrefixes() {
         for (final CompanionHandle handle : active.values()) {
             final Player bot = Bukkit.getPlayer(handle.uuid());
             if (bot != null && bot.isOnline()) {
@@ -755,7 +755,8 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
             if (bot == null || !bot.isOnline()) {
                 continue;
             }
-            final Component prefix = handle.tier().prefixComponent(zh);
+            final Component prefix = settings.showTierPrefix()
+                    ? handle.tier().prefixComponent(zh) : Component.empty();
             final GamePlayer gp = view != null ? view.player(handle.uuid()) : null;
             Component desired = Component.empty()
                     .append(prefix)
@@ -777,7 +778,8 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         }
         final Player refOwner = currentOwnerId != null ? Bukkit.getPlayer(currentOwnerId) : null;
         final boolean zh = refOwner == null || TextLang.isChinese(LocalizedText.lang(refOwner));
-        final Component prefix = tier.prefixComponent(zh);
+        final Component prefix = settings.showTierPrefix()
+                ? tier.prefixComponent(zh) : Component.empty();
         final String name = bot.getName();
         // 1. Tab list display name (preserving live kill count if in an active session)
         final GameView view = api.game();

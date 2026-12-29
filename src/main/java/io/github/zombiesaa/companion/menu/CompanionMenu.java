@@ -51,6 +51,7 @@ public final class CompanionMenu implements CompanionMenuProvider, Listener {
 
     // Overview slots (27)
     private static final int OVERVIEW_INFO_SLOT = 4;
+    private static final int PREFIX_TOGGLE_SLOT = 8;
     private static final int[] CARD_SLOTS = {11, 13, 15};
     private static final int PRESET_ALL_ON_SLOT = 21;
     private static final int PRESET_SOLO_GRANDMASTER_SLOT = 22;
@@ -177,6 +178,20 @@ public final class CompanionMenu implements CompanionMenuProvider, Listener {
         inv.setItem(OVERVIEW_INFO_SLOT, item(available ? Material.NETHER_STAR : Material.BARRIER,
                 zh ? "AI 陪玩总览" : "AI Companion Overview",
                 available ? NamedTextColor.GOLD : NamedTextColor.RED, infoLore));
+
+        final boolean showPrefix = manager.settings().showTierPrefix();
+        final ItemStack prefixBtn = item(showPrefix ? Material.LIME_DYE : Material.NAME_TAG,
+                zh ? "陪玩档位前缀 · " + (showPrefix ? "✔ 开启" : "✘ 关闭")
+                        : "Tier Prefix · " + (showPrefix ? "✔ ON" : "✘ OFF"),
+                showPrefix ? NamedTextColor.GREEN : NamedTextColor.GRAY,
+                List.of(
+                        line(zh ? "控制 Tab 列表与头顶名牌是否显示 [宗师]/[精英]/[熟练]/[见习] 前缀。"
+                                : "Show [GM]/[Elite]/[Skilled]/[Trainee] prefix in Tab & nametags.", NamedTextColor.GRAY),
+                        line(zh ? "左键切换开/关（即时生效）" : "Click to toggle (instant)", NamedTextColor.YELLOW)));
+        if (showPrefix) {
+            addGlint(prefixBtn);
+        }
+        inv.setItem(PREFIX_TOGGLE_SLOT, prefixBtn);
 
         for (int i = 0; i < CARD_SLOTS.length; i++) {
             inv.setItem(CARD_SLOTS[i], cardItem(i + 1, zh));
@@ -377,6 +392,13 @@ public final class CompanionMenu implements CompanionMenuProvider, Listener {
                 state.page = slotNumber;
                 player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 0.5f, 1.2f);
                 openPage(player, state);
+                return;
+            }
+            if (slot == PREFIX_TOGGLE_SLOT) {
+                manager.settings().setShowTierPrefix(!manager.settings().showTierPrefix());
+                manager.syncAllCompanionPrefixes();
+                player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 0.55f, 1.3f);
+                render(player, state);
                 return;
             }
             if (slot == PRESET_ALL_ON_SLOT || slot == PRESET_SOLO_GRANDMASTER_SLOT || slot == PRESET_ALL_OFF_SLOT) {
@@ -603,12 +625,44 @@ public final class CompanionMenu implements CompanionMenuProvider, Listener {
         return Component.text(text, color).decoration(TextDecoration.ITALIC, false);
     }
 
+    private static final java.lang.reflect.Method TOOLTIP_SPLIT_LINES = findTooltipSplitLinesMethod();
+
+    private static java.lang.reflect.Method findTooltipSplitLinesMethod() {
+        try {
+            return io.papermc.paper.datacomponent.item.TooltipDisplay.Builder.class
+                    .getMethod("splitLines", boolean.class);
+        } catch (final Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** Sets {@code minecraft:tooltip_display{split_lines:false}} on Paper 26.4.1+ to prevent ugly mid-line tooltip wrapping. */
+    static void disableTooltipLineWrap(final ItemStack stack) {
+        if (stack == null || TOOLTIP_SPLIT_LINES == null) {
+            return;
+        }
+        try {
+            final io.papermc.paper.datacomponent.item.TooltipDisplay existing =
+                    stack.getData(io.papermc.paper.datacomponent.DataComponentTypes.TOOLTIP_DISPLAY);
+            final io.papermc.paper.datacomponent.item.TooltipDisplay.Builder builder =
+                    io.papermc.paper.datacomponent.item.TooltipDisplay.tooltipDisplay();
+            if (existing != null) {
+                builder.hideTooltip(existing.hideTooltip());
+                builder.hiddenComponents(existing.hiddenComponents());
+            }
+            TOOLTIP_SPLIT_LINES.invoke(builder, Boolean.FALSE);
+            stack.setData(io.papermc.paper.datacomponent.DataComponentTypes.TOOLTIP_DISPLAY, builder.build());
+        } catch (final Throwable ignored) {
+        }
+    }
+
     private static void addGlint(final ItemStack stack) {
         final ItemMeta meta = stack.getItemMeta();
         if (meta != null) {
             meta.setEnchantmentGlintOverride(Boolean.TRUE);
             stack.setItemMeta(meta);
         }
+        disableTooltipLineWrap(stack);
     }
 
     private static ItemStack item(final Material material, final String name,
@@ -623,6 +677,7 @@ public final class CompanionMenu implements CompanionMenuProvider, Listener {
             meta.addItemFlags(ItemFlag.values());
             stack.setItemMeta(meta);
         }
+        disableTooltipLineWrap(stack);
         return stack;
     }
 }

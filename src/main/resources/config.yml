@@ -22,6 +22,7 @@ companion:
   # placeholder for a future main-plugin rule and currently does not relax it.
   count-toward-difficulty: true
   allow-solo-normal: false
+  show-tier-prefix: true
   slots:
     - enabled: true
       name: Alpha

@@ -25,6 +25,7 @@ public final class CompanionSettings {
     private boolean chatCommands = true;
     private boolean countTowardDifficulty = true;
     private boolean allowSoloNormal = false;
+    private boolean showTierPrefix = true;
     private final List<CompanionSlotSettings> slots = new ArrayList<>(MAX_SLOTS);
 
     public CompanionSettings() {
@@ -52,6 +53,7 @@ public final class CompanionSettings {
         settings.countTowardDifficulty = section.getBoolean("count-toward-difficulty",
                 settings.countTowardDifficulty);
         settings.allowSoloNormal = section.getBoolean("allow-solo-normal", settings.allowSoloNormal);
+        settings.showTierPrefix = section.getBoolean("show-tier-prefix", settings.showTierPrefix);
         final List<String> maps = section.getStringList("allowed-maps");
         if (!maps.isEmpty()) {
             settings.allowedMaps.clear();
@@ -187,6 +189,14 @@ public final class CompanionSettings {
 
     public boolean allowSoloNormal() {
         return allowSoloNormal;
+    }
+
+    public boolean showTierPrefix() {
+        return showTierPrefix;
+    }
+
+    public void setShowTierPrefix(final boolean showTierPrefix) {
+        this.showTierPrefix = showTierPrefix;
     }
 
     public CompanionSlotSettings slot(final int oneBased) {
