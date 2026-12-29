@@ -651,9 +651,13 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
             }
             final Component prefix = handle.tier().prefixComponent(zh);
             final GamePlayer gp = view != null ? view.player(handle.uuid()) : null;
-            Component desired = prefix.append(Component.text(bot.getName(), NamedTextColor.WHITE));
+            Component desired = Component.empty()
+                    .append(prefix)
+                    .append(Component.text(bot.getName(), NamedTextColor.WHITE)
+                            .decoration(net.kyori.adventure.text.format.TextDecoration.BOLD, false));
             if (showKills && gp != null) {
-                desired = desired.append(Component.text(" " + gp.getKills(), NamedTextColor.GRAY));
+                desired = desired.append(Component.text(" " + gp.getKills(), NamedTextColor.GRAY)
+                        .decoration(net.kyori.adventure.text.format.TextDecoration.BOLD, false));
             }
             if (!desired.equals(bot.playerListName())) {
                 bot.playerListName(desired);
@@ -672,9 +676,13 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         // 1. Tab list display name (preserving live kill count if in an active session)
         final GameView view = api.game();
         final GamePlayer gp = view != null && view.active() ? view.player(bot.getUniqueId()) : null;
-        Component tabName = prefix.append(Component.text(name, NamedTextColor.WHITE));
+        Component tabName = Component.empty()
+                .append(prefix)
+                .append(Component.text(name, NamedTextColor.WHITE)
+                        .decoration(net.kyori.adventure.text.format.TextDecoration.BOLD, false));
         if (gp != null && view.phase() != GamePhase.GAME_OVER) {
-            tabName = tabName.append(Component.text(" " + gp.getKills(), NamedTextColor.GRAY));
+            tabName = tabName.append(Component.text(" " + gp.getKills(), NamedTextColor.GRAY)
+                    .decoration(net.kyori.adventure.text.format.TextDecoration.BOLD, false));
         }
         if (!tabName.equals(bot.playerListName())) {
             bot.playerListName(tabName);

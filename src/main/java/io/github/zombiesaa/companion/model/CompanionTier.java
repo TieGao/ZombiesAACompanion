@@ -91,11 +91,12 @@ public enum CompanionTier {
     }
 
     public net.kyori.adventure.text.Component prefixComponent(final boolean chinese) {
-        final net.kyori.adventure.text.Component base = net.kyori.adventure.text.Component
+        final net.kyori.adventure.text.Component tag = net.kyori.adventure.text.Component
                 .text("[" + shortTag(chinese) + "] ", tagColor());
-        return this == EXTREME
-                ? base.decorate(net.kyori.adventure.text.format.TextDecoration.BOLD)
-                : base;
+        return net.kyori.adventure.text.Component.empty().append(
+                this == EXTREME
+                        ? tag.decorate(net.kyori.adventure.text.format.TextDecoration.BOLD)
+                        : tag);
     }
 
     public double aimErrorDegrees() {
