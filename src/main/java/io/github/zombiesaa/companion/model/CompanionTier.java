@@ -101,6 +101,22 @@ public enum CompanionTier {
         return pool.get(Math.floorMod(slotNumber - 1, pool.size()));
     }
 
+    /** Returns the tier that owns {@code name} in its built-in name pool, or {@code null} if unknown. */
+    public static CompanionTier tierForKnownName(final String name) {
+        if (name == null || name.isBlank()) {
+            return null;
+        }
+        final String trimmed = name.trim();
+        for (final CompanionTier tier : values()) {
+            for (final String candidate : tier.namePool()) {
+                if (candidate.equalsIgnoreCase(trimmed)) {
+                    return tier;
+                }
+            }
+        }
+        return null;
+    }
+
     public net.kyori.adventure.text.format.NamedTextColor tagColor() {
         return switch (this) {
             case LOW -> net.kyori.adventure.text.format.NamedTextColor.GRAY;

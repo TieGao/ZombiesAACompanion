@@ -141,6 +141,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
                 if (spawnedCount >= desired) {
                     break;
                 }
+                final CompanionTier recognizedTier = CompanionTier.tierForKnownName(reqName);
                 CompanionSlotSettings matchedSlot = null;
                 for (final CompanionSlotSettings slot : settings.slots()) {
                     if (!usedSlots.contains(slot.slot()) && slot.name().equalsIgnoreCase(reqName)) {
@@ -148,12 +149,42 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
                         break;
                     }
                 }
+                if (matchedSlot == null && recognizedTier != null) {
+                    // Match an unused slot with the same tier first, otherwise reuse any unused slot and restore its tier
+                    for (final CompanionSlotSettings slot : settings.slots()) {
+                        if (!usedSlots.contains(slot.slot()) && slot.tier() == recognizedTier) {
+                            matchedSlot = slot;
+                            break;
+                        }
+                    }
+                    if (matchedSlot == null) {
+                        for (final CompanionSlotSettings slot : settings.slots()) {
+                            if (!usedSlots.contains(slot.slot())) {
+                                matchedSlot = slot;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (matchedSlot == null && reqName != null
+                        && (reqName.equalsIgnoreCase("AICompanion")
+                        || reqName.equalsIgnoreCase("AICompanion2")
+                        || reqName.equalsIgnoreCase("AICompanion3"))) {
+                    final int legacySlotNum = reqName.endsWith("3") ? 3 : (reqName.endsWith("2") ? 2 : 1);
+                    final CompanionSlotSettings candidate = settings.slot(legacySlotNum);
+                    if (candidate != null && !usedSlots.contains(candidate.slot())) {
+                        matchedSlot = candidate;
+                    }
+                }
                 if (matchedSlot == null) {
-                    continue; // Never invent extra companions for unrecognized names
+                    continue; // Never invent extra companions for unrecognized names (e.g. offline humans)
                 }
                 usedSlots.add(matchedSlot.slot());
                 matchedSlot.setEnabled(true);
-                final Player player = spawnSlot(matchedSlot, request.spawn(), request.ownerId());
+                if (recognizedTier != null) {
+                    matchedSlot.setTier(recognizedTier);
+                }
+                final Player player = spawnSlot(matchedSlot, request.spawn(), request.ownerId(), reqName);
                 if (player != null) {
                     spawned.add(player);
                     spawnedCount++;
@@ -182,6 +213,11 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
 
     private Player spawnSlot(final CompanionSlotSettings slot, final Location spawn,
                              final UUID ownerId) {
+        return spawnSlot(slot, spawn, ownerId, null);
+    }
+
+    private Player spawnSlot(final CompanionSlotSettings slot, final Location spawn,
+                             final UUID ownerId, final String explicitName) {
         if (slot == null || spawn == null || spawn.getWorld() == null) {
             return null;
         }
@@ -194,7 +230,9 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
             active.remove(slot.slot());
             container.remove(existing.containerHandle());
         }
-        String name = resolveTierName(slot.slot(), slot.tier());
+        String name = (explicitName != null && !explicitName.isBlank())
+                ? explicitName.trim()
+                : resolveTierName(slot.slot(), slot.tier());
         slot.setName(name);
         if (Bukkit.getPlayerExact(name) != null) {
             final String fallback = name + slot.slot();
