@@ -58,11 +58,18 @@ public final class CompanionHandle {
     private String lastAnnouncedStage = "";
     private long lastAnnounceAtMillis;
     private int lastLateRefillRound = -1;
+    private int boothReachedRound = -1;
+    private int boothAbandonedRound = -1;
     private long giantPeekUntilMillis;
     private Location committedHuntGoal;
     private UUID committedHuntTargetId;
     private long huntCommitUntilMillis;
     private final Map<UUID, RememberedPowerUp> rememberedPowerUps = new HashMap<>();
+    private final java.util.Set<UUID> abandonedPowerUps = new java.util.HashSet<>();
+    private UUID powerUpJumpTrackedId;
+    private Location powerUpJumpAnchor;
+    private int powerUpSameSpotJumps;
+    private boolean powerUpWasAirborne;
 
     public record RememberedPowerUp(UUID entityId, Location location, Material material,
                                     long firstSeenAtMillis) {
@@ -206,6 +213,59 @@ public final class CompanionHandle {
     public void clearPowerUpChase() {
         powerUpTargetId = null;
         powerUpChaseSinceMillis = 0L;
+        powerUpJumpTrackedId = null;
+        powerUpJumpAnchor = null;
+        powerUpSameSpotJumps = 0;
+        powerUpWasAirborne = false;
+    }
+
+    public boolean isPowerUpAbandoned(final UUID entityId) {
+        return entityId != null && abandonedPowerUps.contains(entityId);
+    }
+
+    public void abandonPowerUp(final UUID entityId) {
+        if (entityId != null) {
+            abandonedPowerUps.add(entityId);
+            rememberedPowerUps.remove(entityId);
+        }
+    }
+
+    /**
+     * Tracks repeated jumps near the same spot while chasing a Power-Up (e.g. dropped behind a window).
+     * Returns {@code true} once the bot has jumped at least 2 times near the same spot, marking the
+     * Power-Up permanently abandoned as unreachable.
+     */
+    public boolean recordPowerUpChaseJump(final UUID entityId, final Location botLoc, final boolean onGround) {
+        if (entityId == null || botLoc == null) {
+            return false;
+        }
+        if (!entityId.equals(powerUpJumpTrackedId) || powerUpJumpAnchor == null
+                || !botLoc.getWorld().equals(powerUpJumpAnchor.getWorld())) {
+            powerUpJumpTrackedId = entityId;
+            powerUpJumpAnchor = botLoc.clone();
+            powerUpSameSpotJumps = 0;
+            powerUpWasAirborne = !onGround;
+            return false;
+        }
+        final double dx = botLoc.getX() - powerUpJumpAnchor.getX();
+        final double dz = botLoc.getZ() - powerUpJumpAnchor.getZ();
+        if (dx * dx + dz * dz > 2.2 * 2.2) {
+            powerUpJumpAnchor = botLoc.clone();
+            powerUpSameSpotJumps = 0;
+            powerUpWasAirborne = !onGround;
+            return false;
+        }
+        final boolean airborne = !onGround;
+        if (airborne && !powerUpWasAirborne) {
+            powerUpSameSpotJumps++;
+        }
+        powerUpWasAirborne = airborne;
+        if (powerUpSameSpotJumps >= 2) {
+            abandonPowerUp(entityId);
+            clearPowerUpChase();
+            return true;
+        }
+        return false;
     }
 
     public long downedSinceMillis() {
@@ -413,6 +473,22 @@ public final class CompanionHandle {
 
     public void setLastLateRefillRound(final int round) {
         this.lastLateRefillRound = round;
+    }
+
+    public int boothReachedRound() {
+        return boothReachedRound;
+    }
+
+    public void setBoothReachedRound(final int round) {
+        this.boothReachedRound = round;
+    }
+
+    public int boothAbandonedRound() {
+        return boothAbandonedRound;
+    }
+
+    public void setBoothAbandonedRound(final int round) {
+        this.boothAbandonedRound = round;
     }
 
     public long giantPeekUntilMillis() {

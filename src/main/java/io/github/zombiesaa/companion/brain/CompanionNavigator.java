@@ -31,6 +31,28 @@ import java.util.UUID;
  * </ul>
  */
 public final class CompanionNavigator {
+    /** Priority tiers for pathing leases so lower/equal-priority modules never overwrite an active path mid-move. */
+    public enum NavPriority {
+        IDLE(900L),
+        COMBAT(800L),
+        OBJECTIVE(1_100L),
+        DODGE(500L),
+        CRITICAL(600L);
+
+        private final long commitMillis;
+
+        NavPriority(final long commitMillis) {
+            this.commitMillis = commitMillis;
+        }
+
+        public long commitMillis() {
+            return commitMillis;
+        }
+    }
+
+    private record NavLease(NavPriority priority, Location target, long untilMillis) {
+    }
+
     /** Optional per-entity dodge weight & threat classification (matches AutoDodge.java). */
     public interface ThreatClassifier {
         double weight(LivingEntity entity, double edgeDist);
@@ -42,7 +64,7 @@ public final class CompanionNavigator {
 
     private static final double ALLY_SEPARATION_RADIUS = 2.1;
     private static final double ALLY_SEPARATION_STRENGTH = 0.085;
-    private static final long REPATH_INTERVAL_MILLIS = 700L;
+    private static final long REPATH_INTERVAL_MILLIS = 2_000L;
     private static final long STUCK_REPATH_MILLIS = 900L;
 
     private record Intent(Location target, double stopDistance, double speed,
@@ -93,6 +115,7 @@ public final class CompanionNavigator {
     private final Map<UUID, Set<Long>> reservedByBot = new HashMap<>();
     private final Map<UUID, Float> currentYaws = new HashMap<>();
     private final Map<UUID, DodgeState> dodges = new HashMap<>();
+    private final Map<UUID, NavLease> navLeases = new HashMap<>();
     private final Map<UUID, Double> lastMoveAngles = new HashMap<>();
     private final Map<UUID, Long> lastProgressAt = new HashMap<>();
     private final Map<UUID, Location> lastPositions = new HashMap<>();
@@ -117,7 +140,7 @@ public final class CompanionNavigator {
         this.dangerZones = dangerZones == null ? List.of() : dangerZones;
     }
 
-    /** Returns true if walls/doors block at least 10 of 16 compass escape directions. */
+    /** Returns true if walls/doors block at least half of compass escape directions (wall-pinned or cornered). */
     public boolean isCornered(final Player player) {
         if (player == null || player.getWorld() == null) {
             return false;
@@ -125,11 +148,12 @@ public final class CompanionNavigator {
         int open = 0;
         for (int i = 0; i < 16; i++) {
             final double angle = (Math.PI * 2.0 * i) / 16.0;
-            if (directionClearance(player, Math.cos(angle), Math.sin(angle)) > 0.0) {
+            if (directionClearance(player, Math.cos(angle), Math.sin(angle)) > 0.0
+                    && deepOpenClearance(player, Math.cos(angle), Math.sin(angle)) >= 0.30) {
                 open++;
             }
         }
-        return open <= 6;
+        return open <= 8;
     }
 
     public void prepare(final Player player) {
@@ -196,6 +220,13 @@ public final class CompanionNavigator {
         }
     }
 
+    /** Clears any lingering aim lock so urgent sprinting looks cleanly forward immediately. */
+    public void clearAimLock(final Player player) {
+        if (player != null) {
+            aimLockedUntil.remove(player.getUniqueId());
+        }
+    }
+
     public void moveToward(final Player player, final Location target, final double stopDistance,
                            final double speed) {
         moveToward(player, target, stopDistance, speed, Math.max(1, (int) Math.floor(stopDistance)));
@@ -228,8 +259,40 @@ public final class CompanionNavigator {
         intents.remove(id);
         dodges.remove(id);
         reservedByBot.remove(id);
+        navLeases.put(id, new NavLease(NavPriority.CRITICAL, target.clone(),
+                System.currentTimeMillis() + Math.max(150L, durationMillis)));
         boothHolds.put(id, new BoothHold(target.clone(), speed, jumpIfLow, braceWallX, braceCornerZ,
                 defaultYaw, defaultPitch, System.currentTimeMillis() + Math.max(150L, durationMillis)));
+    }
+
+    public boolean hasActiveDodge(final Player player) {
+        if (player == null) {
+            return false;
+        }
+        final DodgeState state = dodges.get(player.getUniqueId());
+        return state != null && System.currentTimeMillis() < state.untilMillis;
+    }
+
+    private boolean canAcquireNavLease(final UUID id, final NavPriority priority,
+                                       final Location target, final long now) {
+        final NavLease lease = navLeases.get(id);
+        if (lease == null || now >= lease.untilMillis) {
+            return true;
+        }
+        final boolean hasActiveMove = paths.containsKey(id) || intents.containsKey(id) || boothHolds.containsKey(id);
+        if (!hasActiveMove) {
+            return true;
+        }
+        if (priority.ordinal() > lease.priority.ordinal()) {
+            return true; // Strictly higher priority preempts immediately
+        }
+        if (priority.ordinal() < lease.priority.ordinal()) {
+            return false; // Never let lower priority overwrite an active higher-priority path
+        }
+        // Equal priority: allow refreshing the SAME destination, block switching to a conflicting target mid-lease
+        return lease.target != null && target != null
+                && lease.target.getWorld() != null && lease.target.getWorld().equals(target.getWorld())
+                && lease.target.distanceSquared(target) < 2.25;
     }
 
     public void clearExactSpot(final Player player) {
@@ -240,43 +303,63 @@ public final class CompanionNavigator {
 
     public void moveToward(final Player player, final Location target, final double stopDistance,
                            final double speed, final int goalRange) {
-        moveToward(player, target, stopDistance, speed, goalRange, false, false);
+        moveToward(player, target, stopDistance, speed, goalRange, false, false, NavPriority.COMBAT);
+    }
+
+    public void moveToward(final Player player, final Location target, final double stopDistance,
+                           final double speed, final int goalRange, final NavPriority priority) {
+        moveToward(player, target, stopDistance, speed, goalRange, false, false,
+                priority == null ? NavPriority.COMBAT : priority);
     }
 
     /** Forward sprint-jump pathing (rest refill / breakout): respects DangerZones, allows forward sprint-jumping. */
     public void moveTowardSprintJump(final Player player, final Location target, final double stopDistance,
                                      final double speed, final int goalRange) {
-        moveToward(player, target, stopDistance, speed, goalRange, false, true);
+        moveToward(player, target, stopDistance, speed, goalRange, false, true, NavPriority.OBJECTIVE);
     }
 
     /** Urgent forward sprint-jump pathing (R40+ booth entry / pre-round refill & return): never detours for danger zones. */
     public void moveTowardUrgent(final Player player, final Location target, final double stopDistance,
                                  final double speed, final int goalRange) {
-        moveToward(player, target, stopDistance, speed, goalRange, true, true);
+        clearAimLock(player);
+        moveToward(player, target, stopDistance, speed, goalRange, true, true, NavPriority.CRITICAL);
     }
 
     private void moveToward(final Player player, final Location target, final double stopDistance,
                             final double speed, final int goalRange, final boolean urgent,
-                            final boolean allowSprintJump) {
+                            final boolean allowSprintJump, final NavPriority priority) {
         if (player == null || target == null || target.getWorld() == null
                 || !target.getWorld().equals(player.getWorld())) {
             return;
         }
         final UUID id = player.getUniqueId();
-        boothHolds.remove(id);
         final long now = System.currentTimeMillis();
+        if (!canAcquireNavLease(id, priority, target, now)) {
+            return;
+        }
+        boothHolds.remove(id);
         final PathState previous = paths.get(id);
+        // Never throw away an active path mid-sprint-jump!
+        // For urgent static destinations (booth rush / rest refill), keep the computed smooth path
+        // until arrival or stuck-repath; for normal paths, never repath while airborne unless in danger.
         if (previous != null && previous.urgent == urgent
                 && previous.allowSprintJump == allowSprintJump
                 && previous.target.distanceSquared(target) < 2.25
-                && now - previous.computedAt <= REPATH_INTERVAL_MILLIS
-                && (urgent || !isUpcomingPathInDanger(previous))) {
+                && (urgent
+                || (!isUpcomingPathInDanger(previous)
+                && (now - previous.computedAt <= REPATH_INTERVAL_MILLIS || !player.isOnGround())))) {
+            navLeases.put(id, new NavLease(priority, target.clone(), now + priority.commitMillis()));
+            return;
+        }
+        // If we are mid-air on a jump and still have an active path to the same goal, wait until landing to repath
+        if (!player.isOnGround() && previous != null && previous.target.distanceSquared(target) < 4.0) {
             return;
         }
 
         final PathContext context = buildPathContext(player, goalRange, urgent);
         final List<PathStep> rawSteps = CompanionPathfinder.findPathSteps(
                 player.getWorld(), player.getLocation(), target, context);
+        navLeases.put(id, new NavLease(priority, target.clone(), now + priority.commitMillis()));
         if (rawSteps.size() > 1) {
             final List<PathStep> smoothed = smoothPath(player.getWorld(), rawSteps, urgent);
             paths.put(id, new PathState(target.clone(), smoothed, now, speed, stopDistance, urgent, allowSprintJump));
@@ -435,8 +518,8 @@ public final class CompanionNavigator {
         final boolean highThreatRetreat = nearestHighDist <= 10.5 || nearestBlobClose;
         final boolean surrounded = closeCount >= 2 && angularSpread(threatAngles) > Math.toRadians(110.0);
 
-        // Different bots orbit in alternating directions so they flank instead of clumping
-        final long phase = now / 1_400L;
+        // Different bots orbit in alternating directions (3.2s phase + strong heading inertia prevents left-right jitter!)
+        final long phase = now / 3_200L;
         final int baseSign = ((id.hashCode() & 1) == 0) ? 1 : -1;
         final int strafeSign = ((phase & 1L) == 0L) ? baseSign : -baseSign;
         final Double previousAngle = lastMoveAngles.get(id);
@@ -459,10 +542,19 @@ public final class CompanionNavigator {
             }
         }
 
-        // Cornered / alcove breakout: if walls block >= 10 of 16 directions,
-        // stop backing deeper into the corner and sprint decisively through the
-        // widest open flank into open ground!
-        final boolean cornered = openDirections <= 6 && openDirections > 0;
+        // Cornered / wall-pinned / surrounded breakout:
+        // Trigger when walls/dead-ends leave <= 8 deep-open directions with a close threat (<= 3.8m),
+        // OR when surrounded from multiple angles with a close threat (<= 3.2m)!
+        int deepOpenDirs = 0;
+        for (int i = 0; i < 16; i++) {
+            if (clearances[i] > 0.0 && deepClearances[i] >= 0.30) {
+                deepOpenDirs++;
+            }
+        }
+        final boolean cornered = openDirections > 0
+                && ((deepOpenDirs <= 8 && nearest <= 3.8)
+                || (openDirections <= 6)
+                || (surrounded && nearest <= 3.2));
         if (cornered) {
             double bestBreakScore = Double.NEGATIVE_INFINITY;
             double bestBreakAngle = Double.NaN;
@@ -514,7 +606,13 @@ public final class CompanionNavigator {
                 if (escapeTarget != null) {
                     lastMoveAngles.put(id, bestBreakAngle);
                     dodges.put(id, new DodgeState(escapeTarget.clone(), now + 850L));
-                    moveTowardSprintJump(player, escapeTarget, 1.0, Math.min(0.28, speed * 1.06), 1);
+                    // Clear aim lock so the bot immediately faces the escape flank and sprint-jumps out!
+                    clearAimLock(player);
+                    if (deepOpenDirs <= 6 || nearest <= 2.4) {
+                        moveTowardUrgent(player, escapeTarget, 1.0, Math.min(0.285, speed * 1.08), 1);
+                    } else {
+                        moveTowardSprintJump(player, escapeTarget, 1.0, Math.min(0.285, speed * 1.06), 1);
+                    }
                     return true;
                 }
             }
@@ -629,7 +727,19 @@ public final class CompanionNavigator {
                 }
             }
             if (previousAngle != null) {
-                score += Math.cos(angle - previousAngle) * 1.25;
+                score += Math.cos(angle - previousAngle) * 2.20;
+            }
+            // Gently bias open-field kiting toward Park Entrance center (0, 72, 12) and discourage
+            // drifting into the 3 outer areas (Roller Coaster / Ferris Wheel / Bumper Cars) unless needed.
+            final double nextX = current.getX() + ux * 2.5;
+            final double nextZ = current.getZ() + uz * 2.5;
+            final double curCenterDist = Math.hypot(current.getX() - 0.0, current.getZ() - 12.0);
+            final double nextCenterDist = Math.hypot(nextX - 0.0, nextZ - 12.0);
+            if (curCenterDist > 10.0) {
+                score += (curCenterDist - nextCenterDist) * (isInOuterArea(current.getX(), current.getZ()) ? 1.8 : 0.75);
+            }
+            if (isInOuterArea(nextX, nextZ) && !isInOuterArea(current.getX(), current.getZ())) {
+                score -= 3.2;
             }
             if (score > bestScore) {
                 bestScore = score;
@@ -654,13 +764,31 @@ public final class CompanionNavigator {
         if (target == null) {
             return false;
         }
+        if (!canAcquireNavLease(id, NavPriority.DODGE, target, now)) {
+            return false;
+        }
+        final long dodgeHoldMs = Math.max(420L, cooldownMillis);
         lastMoveAngles.put(id, bestAngle);
-        dodges.put(id, new DodgeState(target.clone(), now + Math.max(220L, cooldownMillis)));
+        dodges.put(id, new DodgeState(target.clone(), now + dodgeHoldMs));
+        navLeases.put(id, new NavLease(NavPriority.DODGE, target.clone(), now + dodgeHoldMs));
         boothHolds.remove(id);
         paths.remove(id);
         reservedByBot.remove(id);
         intents.put(id, new Intent(target.clone(), 0.55, speed, false, false));
         return true;
+    }
+
+    /**
+     * True when (x, z) lies inside one of the 3 outer areas of Alien Arcadium
+     * (Roller Coaster x < -12.0, Ferris Wheel x > 12.5 & z > 17.5, Bumper Cars x > 12.5 & z < 10.5)
+     * rather than the main Park Entrance plaza around (0, 72, 12).
+     */
+    static boolean isInOuterArea(final double x, final double z) {
+        return x < -12.0
+                || x > 16.5
+                || z < -4.0
+                || (Math.abs(x) <= 5.5 && z <= -1.5)
+                || (x > 12.5 && (z > 17.5 || z < 10.5));
     }
 
     private static double angularSpread(final List<Double> angles) {
@@ -740,6 +868,7 @@ public final class CompanionNavigator {
         paths.remove(id);
         reservedByBot.remove(id);
         dodges.remove(id);
+        navLeases.remove(id);
         ServerPlayerInput.stop(player);
     }
 
@@ -750,6 +879,7 @@ public final class CompanionNavigator {
         reservedByBot.remove(playerId);
         currentYaws.remove(playerId);
         dodges.remove(playerId);
+        navLeases.remove(playerId);
         lastMoveAngles.remove(playerId);
         lastProgressAt.remove(playerId);
         lastPositions.remove(playerId);
@@ -779,7 +909,9 @@ public final class CompanionNavigator {
         //   - Push into +Z (south safe corner) or -Z (north Giant DPS corner) when braceCornerZ != 0.
         if (current.getY() >= 72.75) {
             if (hold.braceWallX()) {
-                vx = Math.max(vx, 0.14);
+                // Lighter wall brace while sliding along Z (>0.35m) so full walk speed goes into Z slide!
+                final double wallPush = Math.abs(dz) > 0.35 ? 0.06 : 0.14;
+                vx = Math.max(vx, wallPush);
             } else if (player.isSneaking() && current.getX() + vx < 14.70) {
                 // Shift+D safe west-edge clamp on y=73 stone_brick_stairs (15,72,13):
                 // center at x=14.70 keeps east hitbox edge (15.00) safely on the stair!
@@ -824,6 +956,7 @@ public final class CompanionNavigator {
         final Location current = player.getLocation();
 
         // Advance through already-reached waypoints
+        final boolean airborne = !player.isOnGround();
         while (state.index < state.steps.size()) {
             final PathStep step = state.steps.get(state.index);
             final boolean isLast = state.index == state.steps.size() - 1;
@@ -831,9 +964,15 @@ public final class CompanionNavigator {
             final double dz = (step.z() + 0.5) - current.getZ();
             final double dy = Math.abs(step.surfaceY() - current.getY());
             final double horizDistSq = dx * dx + dz * dz;
-            final double reach = isLast ? Math.max(0.25, state.stopDistance) : 0.48;
+            final double reach = isLast ? Math.max(0.25, state.stopDistance) : (airborne ? 0.85 : 0.55);
+            // Vanilla sprint-jump apex is +1.252 blocks above surfaceY: allow up to 1.55m vertical
+            // clearance on flat intermediate waypoints so midair jumps NEVER miss a waypoint and
+            // whip the bot's head 180° backward!
+            final double maxDy = (!isLast && airborne
+                    && (step.moveType() == MoveType.TRAVERSE || step.moveType() == MoveType.DIAGONAL))
+                    ? 1.55 : 0.85;
 
-            if (horizDistSq <= reach * reach && dy <= 0.85) {
+            if (horizDistSq <= reach * reach && dy <= maxDy) {
                 if (isLast) {
                     paths.remove(id);
                     reservedByBot.remove(id);
@@ -845,14 +984,15 @@ public final class CompanionNavigator {
                 continue;
             }
 
-            // Lookahead skip: if a flat TRAVERSE/DIAGONAL step was slightly overshot
-            // and the next step is already closer, skip ahead smoothly
+            // Lookahead skip: if a flat TRAVERSE/DIAGONAL step was overshot (including mid-sprint-jump!)
+            // and the next step on the same floor is already closer, skip ahead smoothly without looking back
             if (!isLast && step.moveType() != MoveType.ASCEND && step.moveType() != MoveType.PARKOUR) {
                 final PathStep next = state.steps.get(state.index + 1);
-                if (Math.abs(next.surfaceY() - current.getY()) <= 0.5) {
+                if (Math.abs(next.surfaceY() - step.surfaceY()) <= 0.5 && dy <= 1.55) {
                     final double ndx = (next.x() + 0.5) - current.getX();
                     final double ndz = (next.z() + 0.5) - current.getZ();
-                    if (ndx * ndx + ndz * ndz < horizDistSq && horizDistSq < 1.2) {
+                    final double maxOvershootSq = airborne ? 3.2 : 1.6;
+                    if (ndx * ndx + ndz * ndz < horizDistSq && horizDistSq < maxOvershootSq) {
                         state.index++;
                         updateReservations(id, state.steps, state.index);
                         continue;
@@ -917,7 +1057,8 @@ public final class CompanionNavigator {
         final double desiredVz = dir.getZ() * desiredSpeed;
 
         final boolean aimLocked = isAimLocked(id);
-        final float yaw = smoothYaw(player, dir);
+        final Vector lookDir = computeLookaheadDirection(player, paths.get(id), dir);
+        final float yaw = smoothYaw(player, lookDir);
         final float desiredMoveYaw = (float) Math.toDegrees(Math.atan2(-dir.getX(), dir.getZ()));
         final float activeYaw = aimLocked ? player.getLocation().getYaw() : yaw;
         float yawDiff = desiredMoveYaw - activeYaw;
@@ -1025,9 +1166,9 @@ public final class CompanionNavigator {
         }
         final double ux = dx / len;
         final double uz = dz / len;
-        // Perpendicular unit vector to check both left/right shoulders of the 0.6-wide player AABB
-        final double px = -uz * 0.34;
-        final double pz = ux * 0.34;
+        // Perpendicular unit vector to check both left/right shoulders (0.26 margin prevents false rejections along curbs/slabs)
+        final double px = -uz * 0.26;
+        final double pz = ux * 0.26;
         final int y = a.y();
         for (double d = 0.45; d < len; d += 0.45) {
             final double sx = ax + ux * d;
@@ -1256,6 +1397,40 @@ public final class CompanionNavigator {
         return score;
     }
 
+    /**
+     * Pure-pursuit lookahead heading along the active path (~3.0-4.5 blocks ahead):
+     * eliminates ±45° left-right head wagging when A* steps alternate between
+     * TRAVERSE and DIAGONAL grid cells around curbs/corners!
+     */
+    private Vector computeLookaheadDirection(final Player player, final PathState state, final Vector fallbackDir) {
+        if (state == null || state.steps == null || state.index >= state.steps.size()) {
+            return fallbackDir;
+        }
+        final Location current = player.getLocation();
+        final PathStep curStep = state.steps.get(state.index);
+        PathStep chosen = curStep;
+        final int maxIdx = Math.min(state.steps.size() - 1, state.index + 5);
+        for (int i = state.index + 1; i <= maxIdx; i++) {
+            final PathStep s = state.steps.get(i);
+            if (!isFlatStep(s) || Math.abs(s.y() - curStep.y()) > 1) {
+                break;
+            }
+            chosen = s;
+            final double distSq = Math.pow((s.x() + 0.5) - current.getX(), 2)
+                    + Math.pow((s.z() + 0.5) - current.getZ(), 2);
+            if (distSq >= 3.2 * 3.2) {
+                break;
+            }
+        }
+        final double dx = (chosen.x() + 0.5) - current.getX();
+        final double dz = (chosen.z() + 0.5) - current.getZ();
+        final double len = Math.hypot(dx, dz);
+        if (len < 0.25) {
+            return fallbackDir;
+        }
+        return new Vector(dx / len, 0.0, dz / len);
+    }
+
     private float smoothYaw(final Player player, final Vector direction) {
         if (direction.lengthSquared() < 0.0001) {
             return currentYaws.getOrDefault(player.getUniqueId(), player.getLocation().getYaw());
@@ -1270,7 +1445,7 @@ public final class CompanionNavigator {
         while (delta < -180.0f) {
             delta += 360.0f;
         }
-        final float maxTurn = 30.0f;
+        final float maxTurn = !player.isOnGround() ? 8.0f : 22.0f;
         final float yaw = previous + Math.max(-maxTurn, Math.min(maxTurn, delta));
         currentYaws.put(player.getUniqueId(), yaw);
         return yaw;

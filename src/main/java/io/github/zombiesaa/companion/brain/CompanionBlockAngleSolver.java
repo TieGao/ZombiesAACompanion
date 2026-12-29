@@ -130,6 +130,7 @@ final class CompanionBlockAngleSolver {
         }
 
         // 2. Live hostile mobs (mirrors AutoBlock.buildThreatReport raw weights + distance priority)
+        final boolean botOnBooth = py >= 72.75 && px >= 13.6 && px <= 16.5 && pz >= 12.0 && pz <= 17.0;
         for (final LivingEntity mob : view.liveZombies()) {
             if (mob == null || !mob.isValid() || mob.isDead()
                     || !mob.getWorld().equals(bot.getWorld())) {
@@ -148,6 +149,15 @@ final class CompanionBlockAngleSolver {
             }
             final double dist = Math.sqrt(distSq);
             final double angle = Math.atan2(dz, dx);
+            // No full-map ESP from inside the booth: ignore distant (>6.5m) mobs hidden behind the +X back wall!
+            if (botOnBooth && dist > 6.5) {
+                float mobYaw = (float) (Math.toDegrees(angle) - 90.0);
+                while (mobYaw > 180.0f) mobYaw -= 360.0f;
+                while (mobYaw < -180.0f) mobYaw += 360.0f;
+                if (mobYaw < 24.6f || mobYaw > 171.6f) {
+                    continue;
+                }
+            }
 
             // T0 Exclusive Pool: ONLY when a non-paper Old One can actually reach/melee us!
             // When the bot is perched on the y=73 booth and an Old One is stuck below on y=71
@@ -198,6 +208,13 @@ final class CompanionBlockAngleSolver {
 
             // T1 Melee: Giants
             if (CompanionThreatRules.isGiant(mob)) {
+                // If the bot is perched on the y=73 booth and this Giant is already trapped in the
+                // south-east corner (16.78, 19.09), it cannot melee players on the ledge — do NOT
+                // raise sword-block staring at it!
+                final boolean giantTrappedCorner = Math.hypot(mLoc.getX() - 16.78, mLoc.getZ() - 19.09) <= 3.2;
+                if (botOnBooth && giantTrappedCorner) {
+                    continue;
+                }
                 final double horizDist = Math.hypot(dx, dz);
                 if (horizDist <= 8.0) {
                     final double w = horizDist <= 4.6 ? 390.0 : (horizDist <= 6.0 ? 200.0 : 100.0);
@@ -246,6 +263,13 @@ final class CompanionBlockAngleSolver {
 
             // Sky Ghasts: never pull shield angle when tucked under booth roof
             if (mob.getType() == EntityType.GHAST) {
+                continue;
+            }
+
+            // Late-game X1 Zombie Wolves: fast, high burst melee
+            if (mob.getType() == EntityType.WOLF && view.round() >= 60) {
+                final double w = dist <= 4.0 ? 185.0 : (dist <= 6.5 ? 95.0 : 45.0);
+                addThreat(angles, weights, angle, w, dist);
                 continue;
             }
 

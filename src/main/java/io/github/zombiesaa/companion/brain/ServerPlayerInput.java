@@ -300,7 +300,12 @@ public final class ServerPlayerInput {
             player.setSprinting(canSprint);
 
             if (updateRotation) {
-                player.setRotation(bodyYaw, player.getLocation().getPitch());
+                // Smoothly level pitch back toward 0° while sprinting so bots don't run staring at the sky/floor
+                float nextPitch = player.getLocation().getPitch();
+                if (canSprint && Math.abs(nextPitch) > 1.0f) {
+                    nextPitch = Math.abs(nextPitch) <= 12.0f ? 0.0f : nextPitch * 0.65f;
+                }
+                player.setRotation(bodyYaw, nextPitch);
                 if (SET_Y_BODY_ROT != null) {
                     SET_Y_BODY_ROT.invoke(handle, bodyYaw);
                 }

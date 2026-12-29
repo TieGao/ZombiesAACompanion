@@ -36,14 +36,16 @@ import org.bukkit.entity.ArmorStand;
 import org.bukkit.entity.Creeper;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
-import org.bukkit.entity.SmallFireball;
+import org.bukkit.entity.Fireball;
 import org.bukkit.entity.Item;
+import org.bukkit.entity.LargeFireball;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.MagmaCube;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Projectile;
 import org.bukkit.entity.ShulkerBullet;
 import org.bukkit.entity.Slime;
+import org.bukkit.entity.SmallFireball;
 import org.bukkit.entity.TextDisplay;
 import org.bukkit.entity.Zombie;
 import org.bukkit.event.inventory.ClickType;
@@ -104,6 +106,17 @@ public final class CompanionBrain {
     private static final String DOOR_BUMPER_CARS = "door_bumper_cars";
 
     // Park Entrance late-game booth tactics (ported from client AiPlan Normal R105 clear!)
+    private static final double ARENA_CENTER_X = 0.0;
+    private static final double ARENA_CENTER_Y = 72.0;
+    private static final double ARENA_CENTER_Z = 12.0;
+    // Roller Coaster fallback refuge when Blobs flood Park Entrance center (-24, 71, 32 chest)
+    // and Giant-blocking awning shelter (-24, 71, 25 light gray carpet)
+    private static final double RC_BLOB_REFUGE_X = -24.0;
+    private static final double RC_BLOB_REFUGE_Y = 71.0;
+    private static final double RC_BLOB_REFUGE_Z = 31.0;
+    private static final double RC_GIANT_AWNING_X = -24.0;
+    private static final double RC_GIANT_AWNING_Y = 71.0;
+    private static final double RC_GIANT_AWNING_Z = 25.0;
     private static final int BOOTH_START_ROUND = 40;
     private static final double BOOTH_APPROACH_X = 13.2;
     private static final double BOOTH_APPROACH_Y = 71.0;
@@ -194,6 +207,12 @@ public final class CompanionBrain {
         final boolean avoidGiantSpawns = shouldAvoidGiantSpawns(view, round);
         final boolean giantWarningActive = avoidGiantSpawns && isGiantWarningActive(view, round, now);
         final List<CompanionPathfinder.DangerZone> zones = new java.util.ArrayList<>();
+
+        // Permanent dead-end trap avoidance: Park Entrance front gate alcove (0, 71, -6)
+        // so bots never back into the narrow gate dead-end and get boxed in by Blobs/zombies!
+        if (view.mapId() == null || "aa".equalsIgnoreCase(view.mapId())) {
+            zones.add(new CompanionPathfinder.DangerZone(0.0, 71.0, -6.0, 5.5, 110.0));
+        }
 
         if (avoidGiantSpawns) {
             final double avoidRadius = giantWarningActive ? 12.5 : 11.5;
@@ -495,7 +514,7 @@ public final class CompanionBrain {
                 && view.session().isPowerUpActive(PowerUpType.SHOPPING_SPREE, now);
         if (shoppingSpree) {
             final boolean spreeNeedsBoost = handle.isSupportHealer()
-                    ? (round < 30 && gp.getSkill() != SkillType.HEAL)
+                    ? (!ownsFamily(bot, WeaponFamily.ZAPPER) || (round < 30 && gp.getSkill() != SkillType.HEAL))
                     : !hasGraduatedLoadout(bot, gp);
             if (spreeNeedsBoost && handle.chestDesire() < 25) {
                 handle.adjustChestDesire(25 - handle.chestDesire()); // 100G Spree is cheap enough to try rolling
@@ -591,7 +610,7 @@ public final class CompanionBrain {
                     && bot.getWorld().equals(handle.orderLocation().getWorld());
             final boolean allowActiveRescue = !hasExplicitOrder
                     && approachingRevive
-                    && (isLastWaveSafeCleanup(view, now) || bot.getLocation().getY() >= 72.00);
+                    && (isLastWaveSafeCleanup(view, now) || isOnBoothPlatform(bot.getLocation(), 72.00));
             if (!hasExplicitOrder && !allowActiveRescue) {
                 final LivingEntity boothVis = selectPerceivedTarget(handle, bot, view, instaKill);
                 if (boothVis != null) {
@@ -613,16 +632,17 @@ public final class CompanionBrain {
             handle.setBlockUntilMillis(0L);
             actions.clearActiveItem(bot);
         }
+        // In open-field combat (non-booth rounds), dodge BOTH Ghast LargeFireballs AND Blaze SmallFireballs!
+        // Knife-Block strictly blocks arrows / Blaze SmallFireballs / ShulkerBullets — NEVER Ghast LargeFireballs!
         final Projectile incomingProj = (round != 101 && !suppressCleanupBlock
                 && (handle.has(CompanionAbility.DODGE) || handle.has(CompanionAbility.KNIFE_BLOCK)))
-                ? findIncomingProjectile(bot) : null;
-        // In the elevated R40+ booth, pass incomingProj into tickGrandmasterBoothDefense so
-        // AS<->DS sliding, Shift+D Giant peek, and 1-tick atomic counter-fire are NEVER interrupted!
-        if (incomingProj != null && !(boothRound && bot.getLocation().getY() >= 72.00)) {
+                ? findIncomingProjectile(bot, !boothRound) : null;
+        if (incomingProj != null && !(boothRound && isOnBoothPlatform(bot.getLocation(), 72.00))) {
             final boolean sidestepped = !boothRound && !approachingRevive && handle.has(CompanionAbility.DODGE)
                     && navigator.dodgeProjectile(bot, incomingProj.getVelocity(), movementSpeed(handle.tier()));
             final double projDistSq = incomingProj.getLocation().distanceSquared(bot.getLocation());
-            if (!approachingRevive && handle.has(CompanionAbility.KNIFE_BLOCK)
+            final boolean blockableProj = !(incomingProj instanceof LargeFireball);
+            if (blockableProj && !approachingRevive && handle.has(CompanionAbility.KNIFE_BLOCK)
                     && !boothRound && (!sidestepped || projDistSq <= 8.5 * 8.5)) {
                 if (startDirectionalKnifeBlock(handle, bot, incomingProj.getLocation(), now, 380L)) {
                     handle.setLastAction("block projectile");
@@ -638,13 +658,13 @@ public final class CompanionBrain {
         //     (In the elevated R40+ booth, fall through to tickGrandmasterBoothDefense so
         //      we can perform AutoBlock-style atomic shoot + immediate re-guard in the same tick!)
         if (round != 101 && !approachingRevive && handle.has(CompanionAbility.KNIFE_BLOCK)
-                && !(boothRound && bot.getLocation().getY() >= 72.00)
+                && !(boothRound && isOnBoothPlatform(bot.getLocation(), 72.00))
                 && now < handle.blockUntilMillis()) {
             final LivingEntity closestMob = nearestThreatAny(bot, view, boothRound ? 12.0 : 6.5);
             if (closestMob != null) {
                 if (startDirectionalKnifeBlock(handle, bot, closestMob.getEyeLocation(),
                         now, handle.blockUntilMillis() - now)) {
-                    if (boothRound && bot.getLocation().getY() >= 72.00) {
+                    if (boothRound && isOnBoothPlatform(bot.getLocation(), 72.00)) {
                         holdBoothPosition(handle, bot, view, round, false, false, passiveReviving, now);
                     } else if (!boothRound && handle.has(CompanionAbility.DODGE) && !passiveReviving) {
                         navigator.dodge(bot, nearbyThreats(bot, view, 12.0), 7.5,
@@ -761,7 +781,8 @@ public final class CompanionBrain {
                     if (selfHealthRatio <= 0.40 || lethalNearCorpse || lethalNearMe) {
                         handle.setReviveBackoffUntilMillis(now + 3_000L);
                     } else {
-                        navigator.moveToward(bot, corpseLoc, 1.8, movementSpeed(handle.tier()), 1);
+                        navigator.moveToward(bot, corpseLoc, 1.8, movementSpeed(handle.tier()), 1,
+                                CompanionNavigator.NavPriority.CRITICAL);
                         if (!passiveReviving) {
                             actions.setSneaking(bot, false);
                         }
@@ -785,7 +806,8 @@ public final class CompanionBrain {
                     handle.clearOrder();
                     navigator.brake(bot);
                 } else {
-                    navigator.moveToward(bot, anchor, 1.8, movementSpeed(handle.tier()), 2);
+                    navigator.moveToward(bot, anchor, 1.8, movementSpeed(handle.tier()), 2,
+                        CompanionNavigator.NavPriority.CRITICAL);
                     if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
                         aimAndShoot(handle, bot, gp, view, visibleTarget, now);
                     }
@@ -794,7 +816,8 @@ public final class CompanionBrain {
                 }
             } else if ("camp".equals(handle.orderType())) {
                 if (dist > 4.5) {
-                    navigator.moveToward(bot, anchor, 2.2, movementSpeed(handle.tier()), 2);
+                    navigator.moveToward(bot, anchor, 2.2, movementSpeed(handle.tier()), 2,
+                        CompanionNavigator.NavPriority.CRITICAL);
                 } else {
                     navigator.brake(bot);
                 }
@@ -835,7 +858,7 @@ public final class CompanionBrain {
         // Healers also take advantage of 100G Spree rolls if they still lack Heal skill (or < R25 without Zapper).
         final boolean spreeUsefulForRole = !handle.isSupportHealer()
                 ? !hasGraduatedLoadout(bot, gp)
-                : (gp.getSkill() != SkillType.HEAL || (round < 25 && !ownsFamily(bot, WeaponFamily.ZAPPER)));
+                : (!ownsFamily(bot, WeaponFamily.ZAPPER) || gp.getSkill() != SkillType.HEAL);
         if (shoppingSpree && handle.has(CompanionAbility.LUCKY_CHEST) && spreeUsefulForRole) {
             if (tryShoppingSpreeRush(handle, bot, gp, view, now, visibleTarget, holdFire)) {
                 announceStage(handle, bot, gp, view, now,
@@ -859,16 +882,23 @@ public final class CompanionBrain {
                 ? selectRememberedPowerUp(handle, bot, view, now) : null;
         if (powerUp != null
                 && now >= handle.nextPowerUpAtMillis()
+                && !handle.isPowerUpAbandoned(powerUp.getUniqueId())
                 && !isPowerUpBlocked(bot, powerUp.getLocation(), view)
                 && tryReservePowerUp(powerUp.getUniqueId(), bot,
                 bot.getLocation().distanceSquared(powerUp.getLocation()), now)) {
             handle.beginPowerUpChase(powerUp.getUniqueId(), now);
-            if (now - handle.powerUpChaseSinceMillis() > 6_000L) {
+            final boolean jumpedStuck = handle.recordPowerUpChaseJump(
+                    powerUp.getUniqueId(), bot.getLocation(), bot.isOnGround());
+            if (jumpedStuck || now - handle.powerUpChaseSinceMillis() > 6_000L) {
+                handle.abandonPowerUp(powerUp.getUniqueId());
                 handle.clearPowerUpChase();
                 releasePowerUpReservation(powerUp.getUniqueId(), bot.getUniqueId());
-                handle.setNextPowerUpAtMillis(now + 8_000L);
+                if (!jumpedStuck) {
+                    handle.setNextPowerUpAtMillis(now + 8_000L);
+                }
             } else {
-                navigator.moveToward(bot, powerUp.getLocation(), 0.25, movementSpeed(handle.tier()), 0);
+                navigator.moveToward(bot, powerUp.getLocation(), 0.25, movementSpeed(handle.tier()), 0,
+                        CompanionNavigator.NavPriority.OBJECTIVE);
                 if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
                     aimAndShoot(handle, bot, gp, view, visibleTarget, now);
                 }
@@ -885,7 +915,8 @@ public final class CompanionBrain {
                 && isNearAnyGiantSpawn(bot.getLocation(), view, 12.5)) {
             final Location safeAnchor = new Location(bot.getWorld(),
                     GIANT_SAFE_ANCHOR_X, GIANT_SAFE_ANCHOR_Y, GIANT_SAFE_ANCHOR_Z);
-            navigator.moveToward(bot, safeAnchor, 2.5, movementSpeed(handle.tier()), 2);
+            navigator.moveToward(bot, safeAnchor, 2.5, movementSpeed(handle.tier()), 2,
+                    CompanionNavigator.NavPriority.CRITICAL);
             if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
                 aimAndShoot(handle, bot, gp, view, visibleTarget, now);
             }
@@ -901,15 +932,34 @@ public final class CompanionBrain {
 
         // 6a. Giant-round spawn-point evacuation (synced from AiPlan, escalated during 9s warning lead):
         final double giantEvacRadius = giantWarningNow ? 12.5 : 10.5;
+        final boolean centerFlooded = isCenterFloodedByBlobs(view);
         if (shouldAvoidGiantSpawns(view, round) && isNearAnyGiantSpawn(bot.getLocation(), view, giantEvacRadius)) {
-            final Location safeAnchor = new Location(bot.getWorld(),
-                    GIANT_SAFE_ANCHOR_X, GIANT_SAFE_ANCHOR_Y, GIANT_SAFE_ANCHOR_Z);
-            navigator.moveToward(bot, safeAnchor, 2.5, movementSpeed(handle.tier()), 2);
+            final Location safeAnchor = (coasterOpenNow && (centerFlooded || hasAnyLiveGiant(view)))
+                    ? new Location(bot.getWorld(), RC_GIANT_AWNING_X, RC_GIANT_AWNING_Y, RC_GIANT_AWNING_Z)
+                    : new Location(bot.getWorld(), GIANT_SAFE_ANCHOR_X, GIANT_SAFE_ANCHOR_Y, GIANT_SAFE_ANCHOR_Z);
+            navigator.moveToward(bot, safeAnchor, 2.5, movementSpeed(handle.tier()), 2,
+                    CompanionNavigator.NavPriority.CRITICAL);
             if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
                 aimAndShoot(handle, bot, gp, view, visibleTarget, now);
             }
             handle.setLastAction(giantWarningNow ? "evacuate giant warning" : "evacuate giant spawn");
             return;
+        }
+        // When Blobs flood Park Entrance center & Roller Coaster is open, prefer the Roller Coaster refuge
+        // (-24, 71, 31 near chest; or -24, 71, 25 awning if a Giant is live) instead of getting boxed in center!
+        if (coasterOpenNow && centerFlooded) {
+            final boolean giantLive = hasAnyLiveGiant(view);
+            final Location refuge = giantLive
+                    ? new Location(bot.getWorld(), RC_GIANT_AWNING_X, RC_GIANT_AWNING_Y, RC_GIANT_AWNING_Z)
+                    : new Location(bot.getWorld(), RC_BLOB_REFUGE_X, RC_BLOB_REFUGE_Y, RC_BLOB_REFUGE_Z);
+            if (bot.getLocation().distance(refuge) > 5.5 && !hasAnyThreatWithinEdge(bot, view, 3.2)) {
+                navigator.moveToward(bot, refuge, 3.0, movementSpeed(handle.tier()), 2);
+                if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
+                    aimAndShoot(handle, bot, gp, view, visibleTarget, now);
+                }
+                handle.setLastAction(giantLive ? "rc giant shelter" : "rc blob refuge");
+                return;
+            }
         }
 
         // 6b. Active combat when a zombie is perceived in FOV / close hearing range
@@ -958,8 +1008,9 @@ public final class CompanionBrain {
             } else if (!holdFire && distance > preferred + 2.5) {
                 final Location flank = flankPosition(handle.slot(), bot.getLocation(),
                         visibleTarget.getLocation(), preferred);
-                navigator.moveToward(bot, flank, 2.2, movementSpeed(handle.tier()), 2);
-            } else {
+                navigator.moveToward(bot, flank, 2.2, movementSpeed(handle.tier()), 2,
+                        CompanionNavigator.NavPriority.COMBAT);
+            } else if (!navigator.hasActiveDodge(bot)) {
                 navigator.brake(bot);
             }
             // Emergency self-defense & surrounded breakout:
@@ -1008,10 +1059,23 @@ public final class CompanionBrain {
                 }
             } else {
                 handle.clearHuntCommit();
+                // Do not camp/patrol in the 3 outer areas (Roller Coaster / Ferris Wheel / Bumper Cars):
+                // smoothly return to Park Entrance arena center (0, 72, 12) when no shop/chest task is active!
+                final Location curLoc = bot.getLocation();
+                if (!centerFlooded && CompanionNavigator.isInOuterArea(curLoc.getX(), curLoc.getZ())) {
+                    navigator.moveToward(bot, new Location(bot.getWorld(),
+                                    ARENA_CENTER_X, 71.0, ARENA_CENTER_Z),
+                            5.5, movementSpeed(handle.tier()) * 0.92, 2,
+                            CompanionNavigator.NavPriority.IDLE);
+                    handle.setLastAction("return arena center");
+                    return;
+                }
                 // If standing right against a wall / edge with no target, drift toward open arena center
-                if (!isSightlineOpen(bot, bot.getLocation().getYaw(), 3.0)) {
-                    navigator.moveToward(bot, new Location(bot.getWorld(), 0.5, 71.0, 14.5),
-                            3.5, movementSpeed(handle.tier()) * 0.85, 2);
+                if (!isSightlineOpen(bot, curLoc.getYaw(), 3.0)) {
+                    navigator.moveToward(bot, new Location(bot.getWorld(),
+                                    ARENA_CENTER_X, 71.0, ARENA_CENTER_Z),
+                            3.5, movementSpeed(handle.tier()) * 0.85, 2,
+                            CompanionNavigator.NavPriority.IDLE);
                 } else {
                     // Purposeful human look ONLY when stationary (never look around randomly while sprinting/moving!)
                     humanGlanceScan(handle, bot, view, now);
@@ -1029,7 +1093,8 @@ public final class CompanionBrain {
             final Location target = blockCenter(bot, window.trigger());
             final double distance = bot.getLocation().distance(target);
             if (distance > 2.2) {
-                navigator.moveToward(bot, target, 1.8, movementSpeed(handle.tier()), 2);
+                navigator.moveToward(bot, target, 1.8, movementSpeed(handle.tier()), 2,
+                        CompanionNavigator.NavPriority.IDLE);
                 if (!passiveReviving) {
                     actions.setSneaking(bot, false);
                 }
@@ -1059,8 +1124,55 @@ public final class CompanionBrain {
             }
         }
 
-        navigator.brake(bot);
+        // Never linger/patrol inside the 3 outer areas (Roller Coaster / Ferris Wheel / Bumper Cars):
+        // return to Park Entrance arena center (0, 72, 12) once shopping/upgrading is done
+        // (unless Park Entrance center is flooded with Blobs and we are sheltering in Roller Coaster!).
+        if (!centerFlooded && CompanionNavigator.isInOuterArea(bot.getLocation().getX(), bot.getLocation().getZ())) {
+            navigator.moveToward(bot, new Location(bot.getWorld(), ARENA_CENTER_X, 71.0, ARENA_CENTER_Z),
+                    5.5, movementSpeed(handle.tier()) * 0.92, 2,
+                    CompanionNavigator.NavPriority.IDLE);
+            handle.setLastAction("return arena center");
+            return;
+        }
+        if (!navigator.hasActiveDodge(bot)) {
+            navigator.brake(bot);
+        }
         handle.setLastAction("patrol");
+    }
+
+    /** True when Slime/Magma Blobs are flooding the Park Entrance center around (0, 72, 12). */
+    private boolean isCenterFloodedByBlobs(final GameView view) {
+        if (view == null || view.liveZombies().isEmpty()) {
+            return false;
+        }
+        int blobsNearCenter = 0;
+        int largeBlobsNearCenter = 0;
+        for (final LivingEntity mob : view.liveZombies()) {
+            if (mob == null || !mob.isValid() || mob.isDead() || !(mob instanceof Slime)) {
+                continue;
+            }
+            final double dx = mob.getLocation().getX() - ARENA_CENTER_X;
+            final double dz = mob.getLocation().getZ() - ARENA_CENTER_Z;
+            if (dx * dx + dz * dz <= 13.5 * 13.5) {
+                blobsNearCenter++;
+                if (mob.getWidth() >= 1.8) {
+                    largeBlobsNearCenter++;
+                }
+            }
+        }
+        return blobsNearCenter >= 4 || largeBlobsNearCenter >= 2;
+    }
+
+    private boolean hasAnyLiveGiant(final GameView view) {
+        if (view == null) {
+            return false;
+        }
+        for (final LivingEntity mob : view.liveZombies()) {
+            if (mob != null && mob.isValid() && !mob.isDead() && mob.getType() == EntityType.GIANT) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // ------------------------------------------------------------ Grandmaster Late-Game Booth Tactics (R40-R105)
@@ -1114,22 +1226,30 @@ public final class CompanionBrain {
         if (view == null || view.remainingZombies() <= 0 || view.liveZombies().isEmpty()) {
             return false;
         }
-        boolean lastWaveSettled10s = allRemainingSpawnedSinceMillis > 0L
-                && (now - allRemainingSpawnedSinceMillis) >= 10_000L;
-        if (!lastWaveSettled10s && view.map() != null && view.session() != null && roundStartedAtMillis > 0L) {
+        boolean lastWaveSettled = allRemainingSpawnedSinceMillis > 0L
+                && (now - allRemainingSpawnedSinceMillis) >= 6_000L;
+        if (!lastWaveSettled && view.map() != null && view.session() != null && roundStartedAtMillis > 0L) {
             final RoundDefinition roundDef = view.map()
                     .round(view.round(), view.session().getDifficulty()).orElse(null);
             if (roundDef != null && !roundDef.waves().isEmpty()) {
                 final long lastWaveAtMs = roundDef.waves().get(roundDef.waves().size() - 1).atSeconds() * 1_000L;
-                // Wait 10s after the final wave's spawn timestamp (exact AiPlan 10s rule!)
-                lastWaveSettled10s = (now - roundStartedAtMillis) >= (lastWaveAtMs + 10_000L);
+                // Wait 6s after the final wave's spawn timestamp before stepping out for safe cleanup
+                lastWaveSettled = (now - roundStartedAtMillis) >= (lastWaveAtMs + 6_000L);
             }
         }
-        if (!lastWaveSettled10s) {
+        if (!lastWaveSettled) {
             return false;
         }
+        // On late X1 Zombie Wolf rounds (R61/71/81/91), do NOT step out of the booth while a wolf pack
+        // is still alive (fast wolves deal heavy burst damage in the open!).
+        if (view.round() >= 60 && view.round() % 10 == 1) {
+            for (final LivingEntity mob : view.liveZombies()) {
+                if (mob != null && mob.isValid() && !mob.isDead() && mob.getType() == EntityType.WOLF) {
+                    return false;
+                }
+            }
+        }
         // Exact AiPlan condition: zero of the 6 high-threat mobs on the map & no active 9s Giant warning.
-        // No arbitrary mob-count or Slime/MagmaCube veto (otherwise R41 Ghasts or R61 Slimes stall forever!).
         return !hasAnyLateHighThreatOnMap(view) && !isGiantWarningActive(view, view.round(), now);
     }
 
@@ -1323,8 +1443,12 @@ public final class CompanionBrain {
         return false;
     }
 
-    private boolean shouldUseGiantDpsSpot(final GameView view, final Location boothRef) {
+    private boolean shouldUseGiantDpsSpot(final GameView view, final Location boothRef,
+                                          final boolean currentlyInGiantDps) {
         boolean trappedGiantReady = false;
+        // Hysteresis: enter Giant DPS when no non-Ghast ground mob is within 6.0m;
+        // once already sliding/in Giant DPS, only retreat to Safe Corner if a ground mob closes <= 4.5m!
+        final double groundMobCutoffSq = currentlyInGiantDps ? (4.5 * 4.5) : (6.0 * 6.0);
         for (final LivingEntity mob : view.liveZombies()) {
             if (mob == null || !mob.isValid() || mob.isDead()
                     || !mob.getWorld().equals(boothRef.getWorld())) {
@@ -1345,7 +1469,7 @@ public final class CompanionBrain {
                 return false;
             }
             if (mob.getType() != EntityType.GHAST
-                    && mob.getLocation().distanceSquared(boothRef) <= 6.0 * 6.0) {
+                    && mob.getLocation().distanceSquared(boothRef) <= groundMobCutoffSq) {
                 return false;
             }
         }
@@ -1452,8 +1576,15 @@ public final class CompanionBrain {
         boolean anyMissingZapper = false;
         int liveCount = 0;
 
+        // Solo AI companion is ALWAYS DPS — never demote a lone companion into Support Healer!
+        final boolean allowHealerRole = handles.size() >= 2;
+        boolean anyMissingGraduatedWeapons = false;
+
         for (final CompanionHandle h : handles) {
             h.setEconomyYielding(false);
+            if (!allowHealerRole) {
+                h.setSupportHealer(false);
+            }
             final Player bot = Bukkit.getPlayer(h.uuid());
             final GamePlayer gp = view.player(h.uuid());
             if (bot == null || !bot.isOnline() || gp == null || gp.isDowned() || gp.isDead()) {
@@ -1464,9 +1595,13 @@ public final class CompanionBrain {
             }
             liveCount++;
             final boolean hasZapper = ownsFamily(bot, WeaponFamily.ZAPPER);
+            final boolean weaponGrad = CompanionWeaponInventory.hasGraduatedWeapons(actions, bot);
             final boolean coreGrad = hasGraduatedLoadout(bot, gp);
             if (!hasZapper) {
                 anyMissingZapper = true;
+            }
+            if ((!h.isSupportHealer() && !weaponGrad) || !hasZapper) {
+                anyMissingGraduatedWeapons = true;
             }
             // Comeback clause: if a Support Healer hasn't locked into healer perks yet
             // (no Quick Revive / Frozen Bullets) and lands Zapper + Lightning Rod while
@@ -1487,21 +1622,22 @@ public final class CompanionBrain {
                 lowestScore = score;
                 lowestHandle = h;
             }
-            if (!h.isSupportHealer() && h.chestDesire() <= 0 && !hasZapper
+            if (allowHealerRole && !h.isSupportHealer() && h.chestDesire() <= 0 && !hasZapper
                     && firstZeroDesireCandidate == null) {
                 firstZeroDesireCandidate = h;
             }
-            if (!h.isSupportHealer() && round >= 25 && !coreGrad && score < lowestUngraduatedScore) {
+            if (allowHealerRole && !h.isSupportHealer() && round >= 25 && !coreGrad
+                    && score < lowestUngraduatedScore) {
                 lowestUngraduatedScore = score;
                 lowestUngraduatedR25 = h;
             }
         }
 
-        // Enforce AT MOST ONE Support Healer per game:
+        // Enforce AT MOST ONE Support Healer per game (and NEVER when only 1 AI companion exists):
         // 1) First bot whose chestDesire hits 0 without Zapper takes the unique Healer slot.
         // 2) Otherwise at R25+, the lowest-scoring ungraduated bot takes the unique Healer slot.
         // All other bots remain DPS (and must roll until they at least secure Zapper).
-        if (existingHealer == null) {
+        if (allowHealerRole && existingHealer == null) {
             final CompanionHandle chosenHealer = firstZeroDesireCandidate != null
                     ? firstZeroDesireCandidate : lowestUngraduatedR25;
             if (chosenHealer != null) {
@@ -1514,7 +1650,20 @@ public final class CompanionBrain {
             }
         }
 
-        // Pre-R25 economy yielding: highest-scoring bot yields kills when a teammate lacks Zapper
+        // Economy yielding (R1-R39):
+        // 1) Any bot whose weapons are already graduated (excluding Skills) yields non-emergency kills
+        //    so teammates whose weapons are NOT yet graduated can farm gold!
+        if (!isBoothDefenseRound(round) && coasterOpen && liveCount >= 2 && anyMissingGraduatedWeapons) {
+            for (final CompanionHandle h : handles) {
+                final Player bot = Bukkit.getPlayer(h.uuid());
+                final GamePlayer gp = view.player(h.uuid());
+                if (bot != null && bot.isOnline() && gp != null && !gp.isDowned() && !gp.isDead()
+                        && CompanionWeaponInventory.hasGraduatedWeapons(actions, bot)) {
+                    h.setEconomyYielding(true);
+                }
+            }
+        }
+        // 2) Pre-R25: highest-scoring bot also yields kills when a teammate still lacks Zapper
         if (round < 25 && coasterOpen && liveCount >= 2 && anyMissingZapper && highestHandle != null) {
             final Player topBot = Bukkit.getPlayer(highestHandle.uuid());
             if (topBot != null && (ownsFamily(topBot, WeaponFamily.ZAPPER)
@@ -1667,6 +1816,46 @@ public final class CompanionBrain {
                 jumpIfLow, braceWallX, braceCornerZ, yaw, pitch, 350L);
     }
 
+    /** True only when physically within the Park Entrance booth/trapdoor X/Z footprint AND at/above {@code minY}. */
+    private static boolean isOnBoothPlatform(final Location pos, final double minY) {
+        return pos != null && pos.getY() >= minY
+                && pos.getX() >= 13.6 && pos.getX() <= 16.5
+                && pos.getZ() >= 12.0 && pos.getZ() <= 17.0;
+    }
+
+    /**
+     * Picks the safest revive-friendly ground anchor when a companion gets knocked off the booth:
+     * stays right under the booth ledge (13.8, 71.0, 15.2) if teammates are on the booth (within
+     * 3m revive range!), or beside the nearest alive ground teammate, never wandering away.
+     */
+    private static Location fallenBoothTeammateAnchor(final Player bot, final GameView view) {
+        final Location boothBase = new Location(bot.getWorld(), 13.8, 71.0, 15.2);
+        if (view == null) {
+            return boothBase;
+        }
+        Location nearestAlly = null;
+        double bestDistSq = 14.0 * 14.0;
+        for (final GamePlayer member : view.players()) {
+            if (member == null || member.isDowned() || member.isDead()
+                    || member.getUuid().equals(bot.getUniqueId())) {
+                continue;
+            }
+            final Player ally = Bukkit.getPlayer(member.getUuid());
+            if (ally == null || !ally.isOnline() || !ally.getWorld().equals(bot.getWorld())) {
+                continue;
+            }
+            final double dSq = ally.getLocation().distanceSquared(bot.getLocation());
+            if (dSq < bestDistSq) {
+                bestDistSq = dSq;
+                nearestAlly = ally.getLocation();
+            }
+        }
+        if (nearestAlly == null || isOnBoothPlatform(nearestAlly, 72.05)) {
+            return boothBase;
+        }
+        return nearestAlly;
+    }
+
     private void tickGrandmasterBoothDefense(final CompanionHandle handle, final Player bot,
                                              final GamePlayer gp, final GameView view,
                                              final long now, final int round,
@@ -1713,6 +1902,19 @@ public final class CompanionBrain {
         if (safeCleanup) {
             navigator.clearExactSpot(bot);
             announceStage(handle, bot, gp, view, now, "后期安全清残怪");
+            // Actively sidestep incoming Ghast/Blaze fireballs while out in the open clearing sky Ghasts!
+            if (handle.has(CompanionAbility.DODGE)) {
+                final Projectile cleanupProj = findIncomingProjectile(bot, true);
+                if (cleanupProj != null && navigator.dodgeProjectile(
+                        bot, cleanupProj.getVelocity(), movementSpeed(handle.tier()))) {
+                    final LivingEntity shootWhileDodge = selectBoothTarget(bot, view, instaKill);
+                    if (shootWhileDodge != null && handle.has(CompanionAbility.SHOOT)) {
+                        aimAndShoot(handle, bot, gp, view, shootWhileDodge, now);
+                    }
+                    handle.setLastAction("late cleanup dodge fireball");
+                    return;
+                }
+            }
             if (hasOnlySkyGhastsRemaining(view)) {
                 handle.clearHuntCommit();
                 final Location skyPos = new Location(bot.getWorld(), 6.5, 71.0, 14.5);
@@ -1761,11 +1963,53 @@ public final class CompanionBrain {
         final Location boothCenterRef = new Location(bot.getWorld(), BOOTH_WALL_X, BOOTH_LEDGE_Y, BOOTH_SAFE_CORNER_Z);
         final boolean daBombRound = isDaBombRound(round);
         final boolean bombWave1 = daBombRound && isDaBombWave1Phase(view, bot, round, now);
-        final boolean giantDps = !daBombRound && shouldUseGiantDpsSpot(view, boothCenterRef);
+        final boolean currentlyNearGiantDps = isOnBoothPlatform(pos, 72.75) && pos.getZ() < BOOTH_BOMB_CENTER_Z;
+        final boolean giantDps = !daBombRound && shouldUseGiantDpsSpot(view, boothCenterRef, currentlyNearGiantDps);
         final Location targetSpot = boothSlotTarget(bot.getWorld(), handle.slot(), round, giantDps);
 
         final double requiredY = bombWave1 ? 72.05 : 72.75;
-        if (pos.getY() < requiredY) {
+        final boolean onBoothLedgeOrTrapdoor = isOnBoothPlatform(pos, 72.05);
+        final boolean combatActive = !preRest && (sawLiveZombieInTrackedRound || !view.liveZombies().isEmpty());
+
+        // Track whether we already made it onto the booth this round; if knocked off onto the ground
+        // during active combat, abandon re-climbing (which almost always fails under late-round mobs),
+        // stay near teammates/booth base for repeat revives, and spam full-auto gunswap!
+        if (isOnBoothPlatform(pos, requiredY)) {
+            handle.setBoothReachedRound(round);
+        } else if (combatActive && handle.boothReachedRound() == round && !onBoothLedgeOrTrapdoor) {
+            handle.setBoothAbandonedRound(round);
+        }
+
+        if (combatActive && handle.boothAbandonedRound() == round && !onBoothLedgeOrTrapdoor) {
+            navigator.clearExactSpot(bot);
+            handle.setGiantPeekUntilMillis(0L);
+            if (now < handle.blockUntilMillis() || bot.isHandRaised() || bot.isBlocking()) {
+                handle.setBlockUntilMillis(0L);
+                actions.clearActiveItem(bot);
+            }
+            actions.setSneaking(bot, passiveReviving);
+            announceStage(handle, bot, gp, view, now, "掉下亭子：原地切枪等救援");
+
+            final Location reviveAnchor = fallenBoothTeammateAnchor(bot, view);
+            if (pos.distance(reviveAnchor) > 3.2) {
+                navigator.moveToward(bot, reviveAnchor, 1.8, movementSpeed(handle.tier()), 0);
+            } else {
+                navigator.brake(bot);
+            }
+
+            final LivingEntity groundTarget = selectBoothTarget(bot, view, instaKill, false);
+            final LivingEntity shootMob = groundTarget != null ? groundTarget : visibleTarget;
+            int shotsFired = 0;
+            if (shootMob != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
+                shotsFired = fireBoothAtomicBurst(handle, bot, gp, view, shootMob, now);
+            }
+            handle.setLastAction(shotsFired > 0
+                    ? "fallen gunswap(" + shotsFired + ")"
+                    : "fallen hold near ally");
+            return;
+        }
+
+        if (!isOnBoothPlatform(pos, requiredY)) {
             // Pure uninterrupted full-speed sprint-jump straight into the booth:
             // NEVER turn head back to shoot (aimAndShoot kills forward sprint-jump!) and drop any block/sneak!
             if (now < handle.blockUntilMillis() || bot.isHandRaised() || bot.isBlocking()) {
@@ -1778,7 +2022,7 @@ public final class CompanionBrain {
             announceStage(handle, bot, gp, view, now,
                     bombWave1 ? "后期战术：活板门清第1波" : "后期战术：进亭子防守");
             final double distToBooth = pos.distance(boothCenterRef);
-            if (distToBooth > 4.8 && pos.getY() < 72.05) {
+            if (distToBooth > 4.8 && !onBoothLedgeOrTrapdoor) {
                 navigator.moveTowardUrgent(bot,
                         new Location(bot.getWorld(), BOOTH_APPROACH_X, BOOTH_APPROACH_Y, BOOTH_APPROACH_Z),
                         0.9, movementSpeed(handle.tier()), 0);
@@ -1786,14 +2030,13 @@ public final class CompanionBrain {
                 return;
             }
             // Precision 2-step climb: ground -> iron trapdoor (14.5, 72.19, 14.5) -> y=73 booth ledge!
-            final Location climbTarget = (bombWave1 || pos.getY() < 72.05)
+            // Face forward toward the climb target while climbing (never walk backward facing BOOTH_YAW=92°!).
+            final Location climbTarget = (bombWave1 || !onBoothLedgeOrTrapdoor)
                     ? new Location(bot.getWorld(), BOOTH_TRAPDOOR_X, BOOTH_TRAPDOOR_Y, BOOTH_TRAPDOOR_Z)
                     : targetSpot;
+            final float climbYaw = yawToward(pos, climbTarget);
             navigator.holdExactSpot(bot, climbTarget, movementSpeed(handle.tier()),
-                    true, false,
-                    daBombRound ? BOMB_TRAPDOOR_YAW : BOOTH_YAW,
-                    daBombRound ? BOMB_TRAPDOOR_PITCH : BOOTH_PITCH,
-                    350L);
+                    true, false, climbYaw, 10.0f, 350L);
             handle.setLastAction(bombWave1 ? "climb bomb trapdoor" : "climb booth");
             return;
         }
@@ -1802,9 +2045,9 @@ public final class CompanionBrain {
         final boolean slidingInBooth = !daBombRound && Math.abs(pos.getZ() - targetSpot.getZ()) > 0.35;
         final boolean onlyGiantsOrGhasts = isOnlyGiantsOrGhastsAround(view, boothCenterRef);
 
-        // Select unobstructed booth target BEFORE deciding Shift+D Giant peek
-        final LivingEntity boothMob = selectBoothTarget(bot, view, instaKill);
-        final LivingEntity shootTarget = boothMob != null ? boothMob : visibleTarget;
+        // Select unobstructed booth target strictly within the booth's real player visual FOV
+        // (no full-map ESP wallhack!) BEFORE deciding Shift+D Giant peek
+        final LivingEntity shootTarget = selectBoothTarget(bot, view, instaKill, giantDps);
 
         // Safe Shift+D Giant lean-out with hysteresis:
         // If we are in Giant DPS spot with ZERO ground threats around and the Giant is occluded
@@ -1832,7 +2075,7 @@ public final class CompanionBrain {
         final boolean swordDisabled = isKnifeGuardDisabled(bot);
         final CompanionBlockAngleSolver.ThreatSummary blockSummary = CompanionBlockAngleSolver.evaluate(bot, view);
         if (swordDisabled
-                || (slidingInBooth && selfHealthRatio > 0.35)
+                || slidingInBooth
                 || (giantDps && selfHealthRatio > 0.45 && !blockSummary.incomingProjectileThreat())) {
             if (now < handle.blockUntilMillis() || bot.isHandRaised() || bot.isBlocking()) {
                 handle.setBlockUntilMillis(0L);
@@ -1856,7 +2099,7 @@ public final class CompanionBrain {
         final boolean wantBlock = handle.has(CompanionAbility.KNIFE_BLOCK)
                 && !swordDisabled
                 && round != 101
-                && !(slidingInBooth && selfHealthRatio > 0.35)
+                && !slidingInBooth
                 && blockSummary.blockYaw() != null
                 && (blockSummary.incomingProjectileThreat()
                 || (blockSummary.blockThreatPresent()
@@ -1947,7 +2190,7 @@ public final class CompanionBrain {
                 break;
             }
             if (curTarget == null || !curTarget.isValid() || curTarget.isDead()) {
-                curTarget = selectBoothTarget(bot, view, false);
+                curTarget = selectBoothTarget(bot, view, false, false);
                 if (curTarget == null) {
                     break;
                 }
@@ -1997,13 +2240,18 @@ public final class CompanionBrain {
     }
 
     /**
-     * Picks the highest-priority visible hostile from the booth (360° scan over the counter),
-     * matching Meteor {@code AutoBlock.computeGunShot} priority weights:
-     * World Ender (5000) > Emergency Ignited Creeper (4500) > Dangerous Old One (2200) >
-     * Giant / Mini Space Blaster (1600) > Molten / Fire Lord (1300) > Normal (200) >
-     * Paper Old One (50) > Iron Golem (1).
+     * Picks the highest-priority visible hostile from the booth, strictly constrained to the
+     * measured real-player visual FOV from (15.137, 73.0, 15.700) (or Giant DPS north corner)
+     * so the AI never uses full-map ESP to lock onto mobs outside its real sightlines.
      */
     private LivingEntity selectBoothTarget(final Player bot, final GameView view, final boolean instaKill) {
+        return selectBoothTarget(bot, view, instaKill, false);
+    }
+
+    private LivingEntity selectBoothTarget(final Player bot, final GameView view,
+                                           final boolean instaKill, final boolean giantDps) {
+        final boolean onBooth = isOnBoothPlatform(bot.getLocation(), 72.75);
+        final boolean sneaking = bot.isSneaking();
         LivingEntity best = null;
         double bestScore = Double.NEGATIVE_INFINITY;
         for (final LivingEntity mob : view.liveZombies()) {
@@ -2023,6 +2271,9 @@ public final class CompanionBrain {
             if (aimPoint == null) {
                 continue;
             }
+            if (onBooth && !isWithinBoothVisualFov(bot, aimPoint, giantDps, sneaking)) {
+                continue; // Outside real player booth sightlines -> no ESP target lock!
+            }
             if (isShotBlockedByProtectedBlob(bot, aimPoint, mob, view, instaKill, 1.2)) {
                 continue;
             }
@@ -2035,6 +2286,8 @@ public final class CompanionBrain {
                 score = isPaperOldOne(mob) ? 50.0 : 2200.0;
             } else if (isGiant(mob) || isMiniSpaceBlaster(mob)) {
                 score = 1600.0;
+            } else if (mob.getType() == EntityType.WOLF && view.round() >= 60) {
+                score = 1350.0; // Late X1 Zombie Wolf packs deal heavy burst damage
             } else if (isMoltenZombie(mob) || isFireLord(mob)) {
                 score = 1300.0;
             } else if (mob.getType() == EntityType.IRON_GOLEM) {
@@ -2050,6 +2303,70 @@ public final class CompanionBrain {
             }
         }
         return best;
+    }
+
+    /**
+     * Measured real-player visual FOV envelope from the Park Entrance booth (15.137, 73.0, 15.700):
+     * <ul>
+     *   <li>Yaw arc (Safe Corner): {@code [24.6°, 171.6°]} (blind behind the +X back wall!).</li>
+     *   <li>Downward pitch limit: {@code 81.6°} standing / {@code 80.0°} sneaking.</li>
+     *   <li>Upward pitch ceiling (awning/fence-gate profile):
+     *       {@code 24.6°..59.4°} -> {@code -44.0°/-50.4°} (gap above gate) down to {@code 14.1°/6.5°};
+     *       {@code 59.4°..164.7°} -> {@code 14.1°/6.5°} to {@code 4.2°/1.8°};
+     *       {@code 164.7°..171.6°} -> {@code 4.2°/1.8°} to {@code -10.1°/-12.6°}.</li>
+     *   <li>Giant DPS north corner ({@code z ≈ 13.30}): allows South-facing {@code [-15°, 171.6°]}
+     *       with upward pitch down to {@code -30°} through the fence gate &amp; iron bars.</li>
+     * </ul>
+     */
+    private static boolean isWithinBoothVisualFov(final Player bot, final Location aimPoint,
+                                                  final boolean giantDps, final boolean sneaking) {
+        final Location eye = bot.getEyeLocation();
+        final Vector diff = aimPoint.toVector().subtract(eye.toVector());
+        if (diff.lengthSquared() < 0.04) {
+            return true;
+        }
+        final Location dirLoc = eye.clone();
+        dirLoc.setDirection(diff);
+        float yaw = dirLoc.getYaw();
+        while (yaw > 180.0f) yaw -= 360.0f;
+        while (yaw < -180.0f) yaw += 360.0f;
+        final float pitch = dirLoc.getPitch();
+
+        final float maxPitch = sneaking ? 80.0f : 81.6f;
+        if (pitch > maxPitch + 2.0f) {
+            return false;
+        }
+
+        if (giantDps) {
+            // North Giant DPS corner faces South (+Z, yaw ~0°) through the gate & iron bars
+            if (yaw < -18.0f || yaw > 171.6f) {
+                return false;
+            }
+            return pitch >= -32.0f;
+        }
+
+        // Safe Corner (15.137, 73.0, 15.700): strictly [24.6°, 171.6°]
+        if (yaw < 24.6f || yaw > 171.6f) {
+            return false;
+        }
+
+        // Piecewise linear upper pitch boundary (with 3° margin for entity hitbox edges)
+        final float minPitch;
+        if (yaw < 59.4f) {
+            // South-West gap above fence gate: -44.0° (stand) / -50.4° (sneak)
+            minPitch = sneaking ? -50.4f : -44.0f;
+        } else if (yaw <= 164.7f) {
+            final float t = (yaw - 59.4f) / (164.7f - 59.4f);
+            final float startP = sneaking ? 6.5f : 14.1f;
+            final float endP = sneaking ? 1.8f : 4.2f;
+            minPitch = startP + t * (endP - startP);
+        } else {
+            final float t = (yaw - 164.7f) / (171.6f - 164.7f);
+            final float startP = sneaking ? 1.8f : 4.2f;
+            final float endP = sneaking ? -12.6f : -10.1f;
+            minPitch = startP + t * (endP - startP);
+        }
+        return pitch >= (minPitch - 3.0f);
     }
 
     // ------------------------------------------------------------ AiPlan Economy
@@ -2226,9 +2543,10 @@ public final class CompanionBrain {
         //        another bot already took the unique Healer slot); once Zapper is secured,
         //        rolls for Lightning Rod only while desire > 0, then moves on to Ultimate/Perks/Armor.
         final boolean hasZapperNow = ownsFamily(bot, WeaponFamily.ZAPPER);
-        final boolean needChestRoll = handle.isSupportHealer()
+        final boolean needChestRoll = !hasZapperNow
+                || (handle.isSupportHealer()
                 ? (round < 30 && gp.getSkill() != SkillType.HEAL && handle.chestDesire() > 0)
-                : (!hasZapperNow || (!hasGraduatedLoadout(bot, gp) && handle.chestDesire() > 0));
+                : (!hasGraduatedLoadout(bot, gp) && handle.chestDesire() > 0));
         if (handle.has(CompanionAbility.LUCKY_CHEST) && needChestRoll) {
             // Do not fight with urgent main-gun ammo refill! Finish refilling before rolling again.
             if (handle.has(CompanionAbility.AUTO_REFILL)
@@ -2249,7 +2567,9 @@ public final class CompanionBrain {
                         aimAndShoot(handle, bot, gp, view, threat, now);
                     }
                     announceStage(handle, bot, gp, view, now,
-                            handle.isSupportHealer() ? "奶妈位：抽治疗术" : "刷幸运箱冲电击枪+电击棒");
+                            handle.isSupportHealer()
+                                    ? (!hasZapperNow ? "奶妈位：补抽电击枪" : "奶妈位：抽治疗术")
+                                    : "刷幸运箱冲电击枪+电击棒");
                     if (bot.getLocation().distance(stand) > 2.8) {
                         navigator.moveToward(bot, stand, 0.8, movementSpeed(handle.tier()), 0);
                         handle.setLastAction("go farm lucky chest");
@@ -2617,7 +2937,7 @@ public final class CompanionBrain {
             }
             return;
         }
-        if (equipped != SkillType.LIGHTNING_ROD || holdFireForSaveOne) {
+        if (equipped != SkillType.LIGHTNING_ROD || holdFireForSaveOne || navigator.isSprintJumping(bot)) {
             return;
         }
 
@@ -2736,7 +3056,9 @@ public final class CompanionBrain {
                 .filter(e -> e != null && e.isValid() && !e.isDead()
                         && e.getWorld().equals(bot.getWorld()))
                 .filter(e -> e.getLocation().distanceSquared(bot.getLocation()) <= 40.0 * 40.0)
-                .filter(bot::hasLineOfSight)
+                .filter(e -> bot.hasLineOfSight(e)
+                        || (e instanceof Slime
+                        && CompanionShotSimulator.findBestAimPoint(bot, e, 32.0, 0.35, false) != null))
                 .filter(e -> isWithinPerception(bot, lookDir, halfFovCos, e))
                 .filter(e -> !shouldHoldFireForBlob(e, bot, view, instaKill))
                 .filter(e -> !isShotBlockedByProtectedBlob(bot,
@@ -2830,10 +3152,15 @@ public final class CompanionBrain {
                 final Entity target = Bukkit.getEntity(handle.committedHuntTargetId());
                 if (!(target instanceof LivingEntity living) || !living.isValid() || living.isDead()) {
                     valid = false;
-                } else if (bot.hasLineOfSight(living)
-                        && living.getLocation().distanceSquared(bot.getLocation()) <= 36.0 * 36.0) {
-                    // Already in LOS (just outside current FOV) -> turn toward it so next tick shoots immediately!
-                    faceTarget(bot, living.getEyeLocation());
+                } else if (living.getLocation().distanceSquared(bot.getLocation()) <= 36.0 * 36.0
+                        && (bot.hasLineOfSight(living)
+                        || (living instanceof Slime
+                        && CompanionShotSimulator.findBestAimPoint(bot, living, 32.0, 0.35, false) != null))) {
+                    // Already shootable (just outside current FOV or protruding from a wall) -> turn toward it immediately!
+                    final Location lookAt = living instanceof Slime
+                            ? CompanionShotSimulator.findBestAimPoint(bot, living, 32.0, 0.35, false)
+                            : living.getEyeLocation();
+                    faceTarget(bot, lookAt != null ? lookAt : living.getEyeLocation());
                     handle.clearHuntCommit();
                     return true;
                 }
@@ -2850,16 +3177,53 @@ public final class CompanionBrain {
         }
         final Location windowTrigger = findNearestUnlockedWindowTrigger(bot, view, straggler.getLocation(), 7.0);
         final Location goal;
-        if (windowTrigger != null) {
+        final long commitMs;
+        if (straggler instanceof Slime) {
+            // Slime / Magma Blobs can wedge half-inside walls/shops: rotate across multiple standable
+            // firing angles & distances every 2.5s so bots actively probe for an unobstructed shot angle!
+            goal = pickBlobProbePosition(handle.slot(), bot, straggler, now);
+            commitMs = 2_500L;
+        } else if (windowTrigger != null) {
             goal = windowTrigger;
+            commitMs = HUNT_COMMIT_MILLIS;
         } else if (useFlank) {
             goal = flankPosition(handle.slot(), bot.getLocation(), straggler.getLocation(), 5.0);
+            commitMs = HUNT_COMMIT_MILLIS;
         } else {
             goal = straggler.getLocation();
+            commitMs = HUNT_COMMIT_MILLIS;
         }
-        handle.commitHuntGoal(goal, straggler.getUniqueId(), now + HUNT_COMMIT_MILLIS);
-        navigator.moveToward(bot, goal, windowTrigger != null ? 2.0 : 3.0, speed, goalRange);
+        handle.commitHuntGoal(goal, straggler.getUniqueId(), now + commitMs);
+        navigator.moveToward(bot, goal, (windowTrigger != null && !(straggler instanceof Slime)) ? 2.0 : 2.2,
+                speed, goalRange);
         return true;
+    }
+
+    /**
+     * Picks a standable firing-angle probe position around a potentially wall-wedged Slime/Magma Blob,
+     * cycling through 8 angles &amp; multiple distances over time so bots never stall staring at one wall.
+     */
+    private Location pickBlobProbePosition(final int slot, final Player bot,
+                                           final LivingEntity blob, final long now) {
+        final Location blobLoc = blob.getLocation();
+        final Location botLoc = bot.getLocation();
+        final int phase = (int) ((now / 2_500L) + slot * 3L);
+        final double[] radii = {3.2, 5.2, 7.5};
+        final double radius = radii[Math.floorMod(phase / 4, radii.length)];
+        for (int attempt = 0; attempt < 8; attempt++) {
+            final double angle = Math.toRadians(((phase + attempt) % 8) * 45.0);
+            final double cx = blobLoc.getX() + Math.cos(angle) * radius;
+            final double cz = blobLoc.getZ() + Math.sin(angle) * radius;
+            final Location cand = new Location(blobLoc.getWorld(), cx, Math.floor(botLoc.getY()), cz);
+            if (cand.distanceSquared(botLoc) < 2.2 * 2.2) {
+                continue; // Pick a genuinely different spot from where we're currently stuck
+            }
+            if (CompanionPathfinder.canStandAt(blobLoc.getWorld(),
+                    cand.getBlockX(), cand.getBlockY(), cand.getBlockZ(), java.util.Set.of())) {
+                return cand;
+            }
+        }
+        return flankPosition(slot, botLoc, blobLoc, 4.5);
     }
 
     private Location findNearestUnlockedWindowTrigger(final Player bot, final GameView view,
@@ -2940,7 +3304,8 @@ public final class CompanionBrain {
             handle.setLastAction("open " + door.id());
             return true;
         }
-        navigator.moveToward(bot, target, 0.85, movementSpeed(handle.tier()), standOverride != null ? 0 : 1);
+        navigator.moveToward(bot, target, 0.85, movementSpeed(handle.tier()), standOverride != null ? 0 : 1,
+                CompanionNavigator.NavPriority.OBJECTIVE);
         handle.setLastAction("go " + door.id());
         return true;
     }
@@ -2961,7 +3326,8 @@ public final class CompanionBrain {
             return false;
         }
         if (bot.getLocation().distance(standPos) > 2.8) {
-            navigator.moveToward(bot, standPos, 0.8, movementSpeed(handle.tier()), 0);
+            navigator.moveToward(bot, standPos, 0.8, movementSpeed(handle.tier()), 0,
+                    CompanionNavigator.NavPriority.OBJECTIVE);
             handle.setLastAction("go " + action);
             return true;
         }
@@ -2992,7 +3358,8 @@ public final class CompanionBrain {
             return false;
         }
         if (bot.getLocation().distance(standPos) > 2.8) {
-            navigator.moveToward(bot, standPos, 0.8, movementSpeed(handle.tier()), 0);
+            navigator.moveToward(bot, standPos, 0.8, movementSpeed(handle.tier()), 0,
+                    CompanionNavigator.NavPriority.OBJECTIVE);
             handle.setLastAction("go perk " + perk.getId());
             return true;
         }
@@ -3424,6 +3791,10 @@ public final class CompanionBrain {
         }
         final List<WindowDefinition> broken = view.map().windows().stream()
                 .filter(w -> view.session().getBrokenBoards(w.id()) > 0)
+                // Only repair Park Entrance windows — never wander into the 3 outer areas just to repair!
+                .filter(w -> w.area() == null || w.area().isBlank()
+                        || "park_entrance".equalsIgnoreCase(w.area()))
+                .filter(w -> !CompanionNavigator.isInOuterArea(w.trigger().centerX(), w.trigger().centerZ()))
                 .filter(w -> bot.getLocation().distanceSquared(blockCenter(bot, w.trigger())) <= 24.0 * 24.0)
                 .sorted(Comparator.comparingDouble(w ->
                         bot.getLocation().distanceSquared(blockCenter(bot, w.trigger()))))
@@ -3508,7 +3879,8 @@ public final class CompanionBrain {
         }
         for (final Entity entity : bot.getWorld().getNearbyEntities(bot.getLocation(), 26.0, 5.0, 26.0)) {
             if (!(entity instanceof Item item) || !item.isValid() || item.isDead()
-                    || !actions.isPowerUpItem(item)) {
+                    || !actions.isPowerUpItem(item)
+                    || handle.isPowerUpAbandoned(item.getUniqueId())) {
                 continue;
             }
             if (Math.abs(item.getLocation().getY() - bot.getLocation().getY()) > 2.5) {
@@ -3518,7 +3890,13 @@ public final class CompanionBrain {
                 continue;
             }
             final double distSq = item.getLocation().distanceSquared(bot.getLocation());
-            if (distSq > HEARING_RADIUS * HEARING_RADIUS) {
+            final boolean inParkEntrance = !CompanionNavigator.isInOuterArea(
+                    item.getLocation().getX(), item.getLocation().getZ());
+            final boolean blinking = item.getTicksLived() >= 400;
+            // Notice Power-Ups within 5.5m hearing, OR blinking/mid-range (<= 14m) Park Entrance drops
+            // with direct LOS (hologram/glow cue), OR any Power-Up inside the front FOV cone!
+            final boolean peripheralCue = inParkEntrance && (blinking || distSq <= 14.0 * 14.0);
+            if (!peripheralCue && distSq > HEARING_RADIUS * HEARING_RADIUS) {
                 final Vector toItem = item.getLocation().toVector()
                         .subtract(bot.getLocation().toVector()).setY(0);
                 if (toItem.lengthSquared() > 0.0001) {
@@ -3548,7 +3926,8 @@ public final class CompanionBrain {
         double bestScore = Double.NEGATIVE_INFINITY;
 
         for (final CompanionHandle.RememberedPowerUp mem : handle.rememberedPowerUps()) {
-            if (now - mem.firstSeenAtMillis() > 35_000L) {
+            if (handle.isPowerUpAbandoned(mem.entityId())
+                    || now - mem.firstSeenAtMillis() > 35_000L) {
                 handle.forgetPowerUp(mem.entityId());
                 continue;
             }
@@ -3564,6 +3943,11 @@ public final class CompanionBrain {
                 continue;
             }
             final Material mat = item.getItemStack().getType();
+            // Avoid trekking into the 3 outer areas just for a distant non-Spree Power-Up
+            if (mat != Material.ENDER_CHEST && dist > 8.0
+                    && CompanionNavigator.isInOuterArea(item.getLocation().getX(), item.getLocation().getZ())) {
+                continue;
+            }
             // AiPlan rule: remember Bonus Gold, but wait until Double Gold is active or blinking (>= 23s)
             if (mat == Material.GOLD_BLOCK && !doubleGoldActive && item.getTicksLived() < 460) {
                 continue;
@@ -3627,15 +4011,48 @@ public final class CompanionBrain {
 
     private float pickPurposefulYaw(final Player bot, final GameView view, final float fallbackYaw) {
         final Location eye = bot.getEyeLocation();
-        // Candidate 1: Open Park Entrance plaza center (0.5, 72.0, 14.5)
-        final Location plaza = new Location(bot.getWorld(), 0.5, 72.0, 14.5);
-        final float plazaYaw = yawToward(eye, plaza);
-        // Candidate 2: A nearby window with clear sightline
+        final Location arenaCenter = new Location(bot.getWorld(), ARENA_CENTER_X, ARENA_CENTER_Y, ARENA_CENTER_Z);
+        final double distToCenter = Math.hypot(eye.getX() - ARENA_CENTER_X, eye.getZ() - ARENA_CENTER_Z);
+        final float centerYaw = yawToward(eye, arenaCenter);
+
+        // When standing near the central flowerbed (<= 8.5m from 0, 72, 12), look OUTWARD across
+        // the Park Entrance perimeter windows & doorway approaches (sweeping for zombies & Power-Ups!)
+        // instead of staring inward at the empty flowerbed with backs turned to the perimeter!
+        // When standing further out (> 8.5m), face INWARD across (0, 72, 12) to cover the whole plaza.
+        if (distToCenter <= 8.5) {
+            if (view.map() != null && !view.map().windows().isEmpty()) {
+                final List<WindowDefinition> parkWindows = view.map().windows().stream()
+                        .filter(w -> w.area() == null || w.area().isBlank()
+                                || "park_entrance".equalsIgnoreCase(w.area()))
+                        .filter(w -> !CompanionNavigator.isInOuterArea(w.trigger().centerX(), w.trigger().centerZ()))
+                        .toList();
+                if (!parkWindows.isEmpty()) {
+                    final WindowDefinition w = parkWindows.get(ThreadLocalRandom.current().nextInt(parkWindows.size()));
+                    final float wy = yawToward(eye, blockCenter(bot, w.trigger()));
+                    if (isSightlineOpen(bot, wy, 4.0)) {
+                        return wy;
+                    }
+                }
+            }
+            // Outward sweep opposite centerYaw (with +/- 60 deg variation)
+            final float outward = centerYaw + 180.0f + (ThreadLocalRandom.current().nextInt(3) - 1) * 60.0f;
+            if (isSightlineOpen(bot, outward, 4.0)) {
+                return outward;
+            }
+        }
+
+        final boolean centerOpen = isSightlineOpen(bot, centerYaw, 4.0);
+        if (centerOpen && ThreadLocalRandom.current().nextInt(3) != 0) {
+            return centerYaw;
+        }
         if (view.map() != null && !view.map().windows().isEmpty()) {
             final List<WindowDefinition> nearby = view.map().windows().stream()
+                    .filter(w -> w.area() == null || w.area().isBlank()
+                            || "park_entrance".equalsIgnoreCase(w.area()))
+                    .filter(w -> !CompanionNavigator.isInOuterArea(w.trigger().centerX(), w.trigger().centerZ()))
                     .filter(w -> bot.getLocation().distanceSquared(blockCenter(bot, w.trigger())) <= 22.0 * 22.0)
                     .toList();
-            if (!nearby.isEmpty() && ThreadLocalRandom.current().nextBoolean()) {
+            if (!nearby.isEmpty()) {
                 final WindowDefinition w = nearby.get(ThreadLocalRandom.current().nextInt(nearby.size()));
                 final float wy = yawToward(eye, blockCenter(bot, w.trigger()));
                 if (isSightlineOpen(bot, wy, 4.0)) {
@@ -3643,12 +4060,12 @@ public final class CompanionBrain {
                 }
             }
         }
-        if (isSightlineOpen(bot, plazaYaw, 4.0)) {
-            return plazaYaw;
+        if (centerOpen) {
+            return centerYaw;
         }
-        // Fallback: pick the compass angle with the deepest open sightline
+        // Fallback: pick the open sightline closest to arena center (0, 72, 12)
         float bestYaw = fallbackYaw;
-        double bestOpen = -1.0;
+        double bestScore = Double.NEGATIVE_INFINITY;
         for (int i = 0; i < 8; i++) {
             final float y = i * 45.0f;
             double open = 0.0;
@@ -3659,8 +4076,10 @@ public final class CompanionBrain {
                     break;
                 }
             }
-            if (open > bestOpen) {
-                bestOpen = open;
+            final double centerAlign = Math.cos(Math.toRadians(wrapAngleDelta(y, centerYaw)));
+            final double score = open + centerAlign * 2.5;
+            if (score > bestScore) {
+                bestScore = score;
                 bestYaw = y;
             }
         }
@@ -3814,12 +4233,15 @@ public final class CompanionBrain {
         return true;
     }
 
-    /** Detects hostile arrows / Blaze SmallFireballs / ShulkerBullets flying on an intercept course (never Ghast LargeFireball!). */
-    private Projectile findIncomingProjectile(final Player bot) {
+    /**
+     * Detects hostile arrows / Blaze SmallFireballs / ShulkerBullets (and optionally Ghast LargeFireballs
+     * for open-field dodging — NEVER for booth Knife-Block!).
+     */
+    private Projectile findIncomingProjectile(final Player bot, final boolean includeGhastFireball) {
         final Location botCenter = bot.getLocation().add(0.0, 1.0, 0.0);
         Projectile mostUrgent = null;
         double bestEta = Double.MAX_VALUE;
-        for (final Entity entity : bot.getWorld().getNearbyEntities(botCenter, 18.0, 8.0, 18.0)) {
+        for (final Entity entity : bot.getWorld().getNearbyEntities(botCenter, 22.0, 12.0, 22.0)) {
             if (!(entity instanceof Projectile proj) || !proj.isValid()) {
                 continue;
             }
@@ -3829,8 +4251,10 @@ public final class CompanionBrain {
             if (proj instanceof AbstractArrow arrow && arrow.isInBlock()) {
                 continue;
             }
-            // Strictly SmallFireball (Blaze volley), NEVER LargeFireball (Ghast fireball) — matching client AutoBlock!
-            if (!(proj instanceof AbstractArrow || proj instanceof SmallFireball || proj instanceof ShulkerBullet)) {
+            final boolean isFireballMatch = includeGhastFireball
+                    ? (proj instanceof Fireball)
+                    : (proj instanceof SmallFireball);
+            if (!(proj instanceof AbstractArrow || isFireballMatch || proj instanceof ShulkerBullet)) {
                 continue;
             }
             final Vector vel = proj.getVelocity();
@@ -3840,12 +4264,14 @@ public final class CompanionBrain {
             }
             final Vector rel = botCenter.toVector().subtract(proj.getLocation().toVector());
             final double t = rel.dot(vel) / speedSq;
-            if (t <= 0.0 || t > 18.0) {
+            final double maxEta = (proj instanceof LargeFireball) ? 28.0 : 18.0;
+            if (t <= 0.0 || t > maxEta) {
                 continue; // Moving away or too far
             }
             final Vector closest = proj.getLocation().toVector().add(vel.clone().multiply(t));
             final double missDistSq = closest.distanceSquared(botCenter.toVector());
-            if (missDistSq <= 1.45 * 1.45 && t < bestEta) {
+            final double hitRadius = (proj instanceof LargeFireball) ? 2.4 : 1.45;
+            if (missDistSq <= hitRadius * hitRadius && t < bestEta) {
                 // Ignore projectiles blocked by a solid roof/wall (e.g. sky Ghast fireballs
                 // hitting the Park Entrance booth awning roof above the bot!).
                 final Vector projToBot = botCenter.toVector().subtract(proj.getLocation().toVector());

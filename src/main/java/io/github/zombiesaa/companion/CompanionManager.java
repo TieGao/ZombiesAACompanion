@@ -122,8 +122,49 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         despawnAll("pre-start reset");
         currentOwnerId = request.ownerId();
         final int capacity = Math.max(0, request.maxPlayers() - request.humanPlayers().size());
-        final int desired = Math.min(Math.min(settings.maxCompanions(), settings.enabledCount()), capacity);
         final List<Player> spawned = new ArrayList<>();
+        final List<String> requestedNames = request.requestedCompanionNames();
+        if (requestedNames != null && !requestedNames.isEmpty()) {
+            // /zb continue restore: re-spawn every saved companion slot (even if slots 2/3 were
+            // enabled in-game during the paused session rather than in config.yml!).
+            final int desired = Math.min(Math.min(settings.maxCompanions(), requestedNames.size()), capacity);
+            final java.util.Set<Integer> usedSlots = new java.util.HashSet<>();
+            int spawnedCount = 0;
+            for (final String reqName : requestedNames) {
+                if (spawnedCount >= desired) {
+                    break;
+                }
+                CompanionSlotSettings matchedSlot = null;
+                for (final CompanionSlotSettings slot : settings.slots()) {
+                    if (!usedSlots.contains(slot.slot()) && slot.name().equalsIgnoreCase(reqName)) {
+                        matchedSlot = slot;
+                        break;
+                    }
+                }
+                if (matchedSlot == null) {
+                    for (final CompanionSlotSettings slot : settings.slots()) {
+                        if (!usedSlots.contains(slot.slot())) {
+                            matchedSlot = slot;
+                            break;
+                        }
+                    }
+                }
+                if (matchedSlot == null) {
+                    break;
+                }
+                usedSlots.add(matchedSlot.slot());
+                matchedSlot.setEnabled(true);
+                final Player player = spawnSlot(matchedSlot, request.spawn(), request.ownerId());
+                if (player != null) {
+                    spawned.add(player);
+                    spawnedCount++;
+                }
+            }
+            plugin.getLogger().info("[companion] continue restore spawn: humans=" + request.humanPlayers().size()
+                    + " requested=" + requestedNames.size() + " spawned=" + spawned.size());
+            return List.copyOf(spawned);
+        }
+        final int desired = Math.min(Math.min(settings.maxCompanions(), settings.enabledCount()), capacity);
         int spawnedCount = 0;
         for (final CompanionSlotSettings slot : settings.slots()) {
             if (!slot.enabled() || spawnedCount >= desired) {
@@ -716,6 +757,16 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
                     : String.format(Locale.ROOT, "%.1f/%.1f", bot.getHealth(), bot.getMaxHealth());
             final String armor = gp == null || gp.getArmorTier() == null ? "None" : gp.getArmorTier().getDisplayName();
             final long gold = gp == null ? 0L : gp.getGold();
+            final String skill;
+            if (gp == null || gp.getSkill() == null) {
+                skill = "无";
+            } else {
+                final long cdMs = gp.getSkillCooldownRemainingMillis(System.currentTimeMillis());
+                final String skillName = io.github.zombiesaa.core.session.TextNames.skill(gp.getSkill(), TextLang.ZH);
+                skill = cdMs > 0L
+                        ? String.format(Locale.ROOT, "%s (CD %.1fs)", skillName, cdMs / 1000.0)
+                        : skillName;
+            }
             final String order = handle.orderType() != null ? "@" + handle.orderType()
                     : (handle.followToggle() ? "@follow" : "none");
             final StringBuilder guns = new StringBuilder();
@@ -736,6 +787,18 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
                     }
                 }
             }
+            final StringBuilder perks = new StringBuilder();
+            if (gp != null) {
+                for (final io.github.zombiesaa.core.content.PerkType p : gp.getPerks()) {
+                    if (perks.length() > 0) {
+                        perks.append(", ");
+                    }
+                    perks.append(io.github.zombiesaa.core.session.TextNames.perk(p, TextLang.ZH));
+                    if (p.isTiered()) {
+                        perks.append(" ").append(gp.getPerkTier(p)).append("/").append(p.maxTier());
+                    }
+                }
+            }
             final String roleTag = handle.isSupportHealer() ? " [奶妈位]"
                     : (handle.isEconomyYielding() ? " [让利中]" : " [输出位]");
             sender.sendMessage(Component.text("=== Companion #" + handle.slot() + " " + handle.name()
@@ -746,6 +809,8 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
             sender.sendMessage(Component.text(" 坐标: " + pos + " | HP: " + hp
                     + " | 金币: " + gold + " | 护甲: " + armor, NamedTextColor.GRAY));
             sender.sendMessage(Component.text(" 武器: " + (guns.length() == 0 ? "none" : guns)
+                    + " | 技能: " + skill, NamedTextColor.GRAY));
+            sender.sendMessage(Component.text(" 增益(Perks): " + (perks.length() == 0 ? "无" : perks)
                     + " | 开箱意愿: " + handle.chestDesire() + "/100"
                     + " | 记忆道具: " + handle.rememberedPowerUps().size()
                     + " | 见过狂潮: " + handle.sawShoppingSpree(), NamedTextColor.GRAY));
