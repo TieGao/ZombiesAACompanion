@@ -6852,9 +6852,18 @@ public final class CompanionBrain {
             return false;
         }
         final boolean worldEnderTarget = isWorldEnder(target);
+        final boolean weRoundBoost = view != null && isWorldEnderRound(view, view.round());
+        final double effectiveHeadshotBias = weRoundBoost
+                ? switch (handle.tier()) {
+                    case MID -> CompanionTier.HIGH.headshotBias() * 0.85;
+                    case LOW -> CompanionTier.HIGH.headshotBias() * 0.70;
+                    default -> handle.tier().headshotBias();
+                }
+                : handle.tier().headshotBias();
+        final boolean canHeadshotNow = handle.has(CompanionAbility.HEADSHOT)
+                || (weRoundBoost && handle.tier() == CompanionTier.LOW);
         final boolean preferHeadshot = worldEnderTarget
-                || (handle.has(CompanionAbility.HEADSHOT)
-                && ThreadLocalRandom.current().nextDouble() < handle.tier().headshotBias());
+                || (canHeadshotNow && ThreadLocalRandom.current().nextDouble() < effectiveHeadshotBias);
         Location simulatedAim = CompanionShotSimulator.findBestAimPoint(
                 bot, target, worldEnderTarget ? 48.0 : 32.0, 0.35, preferHeadshot);
         if (simulatedAim == null && worldEnderTarget) {
@@ -6906,7 +6915,14 @@ public final class CompanionBrain {
             return false;
         }
         direction.setDirection(direction.toVector());
-        final double error = atomicSnap ? 0.0 : handle.tier().aimErrorDegrees();
+        final double baseError = weRoundBoost
+                ? switch (handle.tier()) {
+                    case MID -> CompanionTier.HIGH.aimErrorDegrees() / 0.85;
+                    case LOW -> CompanionTier.HIGH.aimErrorDegrees() / 0.70;
+                    default -> handle.tier().aimErrorDegrees();
+                }
+                : handle.tier().aimErrorDegrees();
+        final double error = atomicSnap ? 0.0 : baseError;
         final float desiredYaw = direction.getYaw() + (float) (
                 ThreadLocalRandom.current().nextGaussian() * error);
         final float desiredPitch = clampPitch(direction.getPitch() + (float) (
