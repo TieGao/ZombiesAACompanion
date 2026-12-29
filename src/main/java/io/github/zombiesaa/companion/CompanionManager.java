@@ -122,8 +122,49 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         despawnAll("pre-start reset");
         currentOwnerId = request.ownerId();
         final int capacity = Math.max(0, request.maxPlayers() - request.humanPlayers().size());
-        final int desired = Math.min(Math.min(settings.maxCompanions(), settings.enabledCount()), capacity);
         final List<Player> spawned = new ArrayList<>();
+        final List<String> requestedNames = request.requestedCompanionNames();
+        if (requestedNames != null && !requestedNames.isEmpty()) {
+            // /zb continue restore: re-spawn every saved companion slot (even if slots 2/3 were
+            // enabled in-game during the paused session rather than in config.yml!).
+            final int desired = Math.min(Math.min(settings.maxCompanions(), requestedNames.size()), capacity);
+            final java.util.Set<Integer> usedSlots = new java.util.HashSet<>();
+            int spawnedCount = 0;
+            for (final String reqName : requestedNames) {
+                if (spawnedCount >= desired) {
+                    break;
+                }
+                CompanionSlotSettings matchedSlot = null;
+                for (final CompanionSlotSettings slot : settings.slots()) {
+                    if (!usedSlots.contains(slot.slot()) && slot.name().equalsIgnoreCase(reqName)) {
+                        matchedSlot = slot;
+                        break;
+                    }
+                }
+                if (matchedSlot == null) {
+                    for (final CompanionSlotSettings slot : settings.slots()) {
+                        if (!usedSlots.contains(slot.slot())) {
+                            matchedSlot = slot;
+                            break;
+                        }
+                    }
+                }
+                if (matchedSlot == null) {
+                    break;
+                }
+                usedSlots.add(matchedSlot.slot());
+                matchedSlot.setEnabled(true);
+                final Player player = spawnSlot(matchedSlot, request.spawn(), request.ownerId());
+                if (player != null) {
+                    spawned.add(player);
+                    spawnedCount++;
+                }
+            }
+            plugin.getLogger().info("[companion] continue restore spawn: humans=" + request.humanPlayers().size()
+                    + " requested=" + requestedNames.size() + " spawned=" + spawned.size());
+            return List.copyOf(spawned);
+        }
+        final int desired = Math.min(Math.min(settings.maxCompanions(), settings.enabledCount()), capacity);
         int spawnedCount = 0;
         for (final CompanionSlotSettings slot : settings.slots()) {
             if (!slot.enabled() || spawnedCount >= desired) {
