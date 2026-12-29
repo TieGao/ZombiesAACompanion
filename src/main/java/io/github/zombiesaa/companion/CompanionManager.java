@@ -347,7 +347,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
             final Player p = Bukkit.getPlayer(handle.uuid());
             if (p != null && p.isOnline()) {
                 onlineCompanions.add(p);
-                if (handle.tier() == CompanionTier.LOW) {
+                if (handle.tier() == CompanionTier.LOW || handle.tier() == CompanionTier.MID) {
                     traineeIds.add(p.getUniqueId());
                 }
             }

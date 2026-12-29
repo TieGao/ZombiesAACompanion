@@ -256,6 +256,7 @@ public final class CompanionBrain {
     private boolean firstShoppingSpreeTriggered;
     private boolean sneakedThisTick;
     private int trackedWaveRound = -1;
+    private int ecoCalledOutRound = -1;
     private long roundStartedAtMillis;
     private long allRemainingSpawnedSinceMillis;
     private boolean sawLiveZombieInTrackedRound;
@@ -484,6 +485,7 @@ public final class CompanionBrain {
         spreePickupRunnerUuid = null;
         firstShoppingSpreeTriggered = false;
         trackedWaveRound = -1;
+        ecoCalledOutRound = -1;
         roundStartedAtMillis = 0L;
         allRemainingSpawnedSinceMillis = 0L;
         sawLiveZombieInTrackedRound = false;
@@ -911,7 +913,7 @@ public final class CompanionBrain {
         // If a protected Blob closes in (e.g. blocking a shop or corridor), IMMEDIATELY
         // abandon the current non-survival goal, raise directional Knife-Block when about
         // to be hit, and retreat cleanly away from the Blob instead of walking into it or killing it!
-        final LivingEntity closeFarmedBlob = (!boothRound && handle.tier() != CompanionTier.LOW)
+        final LivingEntity closeFarmedBlob = (!boothRound && respectsBlobFarming(handle, round))
                 ? nearestProtectedBlobByEdge(bot, view, instaKill, 3.4) : null;
         if (closeFarmedBlob != null) {
             final double blobEdgeDist = edgeDistance(bot, closeFarmedBlob);
@@ -1146,9 +1148,11 @@ public final class CompanionBrain {
             handle.clearPowerUpChase();
         }
 
-        // 5b. Active 9s Giant spawn warning evacuation (skip LOW — trainees don't know Giant spawns!):
+        // 5b. Active 9s Giant spawn warning evacuation (EXTREME / HIGH only — MID & LOW don't know Giant spawns!):
         //     sprint clear of Giant spawn points BEFORE economy shopping!
-        if (handle.tier() != CompanionTier.LOW && giantWarningNow && shouldAvoidGiantSpawns(view, round)
+        final boolean knowsArenaSpots = handle.tier() == CompanionTier.EXTREME
+                || handle.tier() == CompanionTier.HIGH;
+        if (knowsArenaSpots && giantWarningNow && shouldAvoidGiantSpawns(view, round)
                 && isNearAnyGiantSpawn(bot.getLocation(), view, 12.5)) {
             final Location safeAnchor = new Location(bot.getWorld(),
                     GIANT_SAFE_ANCHOR_X, GIANT_SAFE_ANCHOR_Y, GIANT_SAFE_ANCHOR_Z);
@@ -1173,10 +1177,10 @@ public final class CompanionBrain {
             return;
         }
 
-        // 6a. Giant-round spawn-point evacuation (skip LOW — trainees don't know Giant spawns or RC Blob refuge!):
+        // 6a. Giant-round spawn-point evacuation (EXTREME / HIGH only — MID & LOW don't know Giant spawns or RC refuge!):
         final double giantEvacRadius = giantWarningNow ? 12.5 : 10.5;
         final boolean centerFlooded = isCenterFloodedByBlobs(view);
-        if (handle.tier() != CompanionTier.LOW && shouldAvoidGiantSpawns(view, round)
+        if (knowsArenaSpots && shouldAvoidGiantSpawns(view, round)
                 && isNearAnyGiantSpawn(bot.getLocation(), view, giantEvacRadius)) {
             final Location safeAnchor = (coasterOpenNow && (centerFlooded || hasAnyLiveGiant(view)))
                     ? new Location(bot.getWorld(), RC_GIANT_AWNING_X, RC_GIANT_AWNING_Y, RC_GIANT_AWNING_Z)
@@ -1208,7 +1212,7 @@ public final class CompanionBrain {
         final boolean stuckStragglerHunt = visibleTarget == null
                 && view.remainingZombies() > 0 && view.remainingZombies() <= 6
                 && (now - handle.lastSawTargetAtMillis()) >= 5_000L;
-        if (handle.tier() != CompanionTier.LOW && coasterOpenNow && centerFlooded && !stuckStragglerHunt) {
+        if (knowsArenaSpots && coasterOpenNow && centerFlooded && !stuckStragglerHunt) {
             final boolean giantLive = hasAnyLiveGiant(view);
             final Location refuge = giantLive
                     ? new Location(bot.getWorld(), RC_GIANT_AWNING_X, RC_GIANT_AWNING_Y, RC_GIANT_AWNING_Z)
@@ -3077,16 +3081,22 @@ public final class CompanionBrain {
                                          final LivingEntity threat, final boolean holdFire) {
         final boolean coasterOpen = isDoorOpen(view, DOOR_ROLLER_COASTER);
         if (!coasterOpen) {
-            final boolean assignedOpener = spreeDoorOpenerUuid == null
+            final boolean isExtreme = handle.tier() == CompanionTier.EXTREME;
+            final boolean assignedOpener = !isExtreme
+                    || spreeDoorOpenerUuid == null
                     || spreeDoorOpenerUuid.equals(bot.getUniqueId());
             if (assignedOpener && gp.getGold() >= 1_500L && handle.has(CompanionAbility.OPEN_DOORS)) {
-                navigator.clearAimLock(bot);
-                return approachAndOpenDoorSprintJump(handle, bot, view, DOOR_ROLLER_COASTER);
+                if (isExtreme) {
+                    navigator.clearAimLock(bot);
+                    return approachAndOpenDoorSprintJump(handle, bot, view, DOOR_ROLLER_COASTER);
+                }
+                return approachAndOpenDoor(handle, bot, view, DOOR_ROLLER_COASTER);
             }
-            // Two-AI Shopping Spree split: while the door opener sprints to open Roller Coaster,
+            // Two-AI Shopping Spree split (EXTREME only): while the door opener sprints to open Roller Coaster,
             // the designated chest roller ALSO sprint-jumps straight to the Roller Coaster doorway
             // simultaneously so it can dash straight to the Lucky Chest the instant the door opens!
-            if (spreeDoorOpenerUuid != null
+            if (isExtreme
+                    && spreeDoorOpenerUuid != null
                     && spreeRollerUuid != null
                     && spreeRollerUuid.equals(bot.getUniqueId())
                     && !spreeRollerUuid.equals(spreeDoorOpenerUuid)) {
@@ -3900,16 +3910,19 @@ public final class CompanionBrain {
             lookDir.normalize();
         }
         final boolean isTrainee = handle.tier() == CompanionTier.LOW;
+        final boolean isHighOrExtreme = handle.tier() == CompanionTier.EXTREME
+                || handle.tier() == CompanionTier.HIGH;
+        final boolean protectBlobs = respectsBlobFarming(handle, view.round());
         final List<LivingEntity> candidates = view.liveZombies().stream()
                 .filter(e -> e != null && e.isValid() && !e.isDead()
                         && e.getWorld().equals(bot.getWorld()))
                 .filter(e -> e.getLocation().distanceSquared(bot.getLocation()) <= 40.0 * 40.0)
                 .filter(e -> bot.hasLineOfSight(e)
-                        || (!isTrainee && isCubeBlob(e)
+                        || (isHighOrExtreme && isCubeBlob(e)
                         && CompanionShotSimulator.findBestAimPoint(bot, e, 32.0, 0.35, false) != null))
                 .filter(e -> isWithinPerception(bot, lookDir, halfFovCos, e))
-                .filter(e -> isTrainee || !shouldHoldFireForBlob(e, bot, view, instaKill))
-                .filter(e -> isTrainee || !isShotBlockedByProtectedBlob(bot,
+                .filter(e -> !protectBlobs || !shouldHoldFireForBlob(e, bot, view, instaKill))
+                .filter(e -> !protectBlobs || !isShotBlockedByProtectedBlob(bot,
                         e.getLocation().add(0.0, e.getHeight() * 0.55, 0.0), e, view, instaKill, 1.2))
                 .toList();
         if (candidates.isEmpty()) {
@@ -3936,7 +3949,7 @@ public final class CompanionBrain {
             } else if (dist < 5.5) {
                 score += 18.0;
             }
-            if (dist >= 6.0 && mob.getType() != EntityType.GIANT) {
+            if (isHighOrExtreme && dist >= 6.0 && mob.getType() != EntityType.GIANT) {
                 final int bucket = Math.floorMod(mob.getUniqueId().hashCode(), 3) + 1;
                 if (bucket == handle.slot()) {
                     score += 4.5;
@@ -6087,17 +6100,19 @@ public final class CompanionBrain {
             }
             handle.setLastYieldShotAtMillis(now);
         }
-        final boolean isTrainee = handle.tier() == CompanionTier.LOW;
+        final boolean protectBlobs = respectsBlobFarming(handle, view.round());
+        final boolean isHighOrExtreme = handle.tier() == CompanionTier.EXTREME
+                || handle.tier() == CompanionTier.HIGH;
         // Hard guard: never shoot a protected Blob (growing Blob, or any economy Blob during Insta-Kill)
-        // Trainee (LOW) bots don't understand Blob farming and shoot Blobs on sight!
-        if (!isTrainee && shouldHoldFireForBlob(target, bot, view, instaKill)) {
+        // EXTREME & HIGH always know; MID only obeys if a Grandmaster called out "eco" in chat this round; LOW never obeys!
+        if (protectBlobs && shouldHoldFireForBlob(target, bot, view, instaKill)) {
             return false;
         }
         actions.clearActiveItem(bot);
         final Location eye = bot.getEyeLocation();
         final Location aimPoint = simulatedAim;
         // Avoid Zapper chain lightning (6.0m radius + hitbox margin) splashing onto protected Blobs!
-        final boolean avoidZapperSplash = !isTrainee && hasProtectedBlobNear(
+        final boolean avoidZapperSplash = protectBlobs && hasProtectedBlobNear(
                 target.getLocation(), bot, view, instaKill, 6.5);
         final WeaponType weapon = bestWeapon(handle, bot, gp, view, target, aimPoint,
                 now, instaKill, avoidZapperSplash);
@@ -6105,7 +6120,7 @@ public final class CompanionBrain {
             return false;
         }
         // Final hard ray-block check using the selected weapon's actual spread cone!
-        if (!isTrainee && isShotBlockedByProtectedBlob(bot, aimPoint, target, view, instaKill,
+        if (protectBlobs && isShotBlockedByProtectedBlob(bot, aimPoint, target, view, instaKill,
                 weapon.getSpreadDegrees() + 0.8)) {
             return false;
         }
@@ -6165,9 +6180,8 @@ public final class CompanionBrain {
             handle.setNextReloadCheckAtMillis(now + 400L);
         }
         // Pre-shot bullet simulation along the bot's actual post-turn ray (mirrors ShotSimulator + WeaponFxService):
-        // never waste rounds into booth walls/awnings when the actual bullet ray misses all hostiles!
-        // Trainee (LOW) bots skip bullet ray-simulation and occasionally waste shots into walls/fences.
-        if (!isTrainee) {
+        // EXTREME & HIGH verify rays; MID & LOW skip ray-simulation and occasionally waste shots into fences/pillars.
+        if (isHighOrExtreme) {
             final Vector shotDir = atomicSnap
                     ? direction.toVector().normalize()
                     : bot.getEyeLocation().getDirection();
@@ -6242,6 +6256,9 @@ public final class CompanionBrain {
         }
         final CompanionHandle speaker = grandmasters.get(
                 ThreadLocalRandom.current().nextInt(grandmasters.size()));
+        if (callout.contains("eco") || callout.contains("blob") || callout.contains("magma")) {
+            ecoCalledOutRound = round;
+        }
         for (final Player viewer : view.onlinePlayers()) {
             if (viewer == null || !viewer.isOnline() || companionUuids.contains(viewer.getUniqueId())) {
                 continue;
@@ -6315,6 +6332,22 @@ public final class CompanionBrain {
             return lines[rng.nextInt(lines.length)];
         }
         return null;
+    }
+
+    /**
+     * Whether this bot obeys AA Eco Blob-growing rules this round:
+     * EXTREME &amp; HIGH always know; MID only obeys if a Grandmaster sent an "eco" callout
+     * in chat this round (Elites don't call out!); LOW never obeys.
+     */
+    private boolean respectsBlobFarming(final CompanionHandle handle, final int round) {
+        if (handle == null) {
+            return false;
+        }
+        return switch (handle.tier()) {
+            case EXTREME, HIGH -> true;
+            case MID -> ecoCalledOutRound == round && round > 0;
+            case LOW -> false;
+        };
     }
 
     /** Broadcasts a concise stage-change message to session players (OFF by default; toggle via /zc toggle). */
