@@ -285,6 +285,8 @@ public final class CompanionBrain {
         long delayMillis;
         boolean willMimicRefill;
         boolean mimicDone;
+        long nextCrouchToggleRollAtMillis;
+        long uncrouchUntilMillis;
     }
 
     private static final class MidRefillFollowState {
@@ -7268,10 +7270,10 @@ public final class CompanionBrain {
             navigator.clearExactSpot(bot);
             final double distToStation = bot.getLocation().distance(refillStand);
             if (distToStation > 3.6) {
-                // Clumsy random walk / flat sprint / sprint-jump — never smooth like Grandmaster!
+                // Clumsy random walk / flat sprint / sprint-jump — ALWAYS cancel sneaking while running out!
+                setBotSneaking(bot, false);
                 navigator.moveToward(bot, refillStand, 1.0, movementSpeed(handle, now), 1,
                         handle.randomSprintJumpActive(now), CompanionNavigator.NavPriority.OBJECTIVE);
-                setBotSneaking(bot, passiveReviving);
                 if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
                     aimAndShoot(handle, bot, gp, view, visibleTarget, now);
                 }
@@ -7303,7 +7305,10 @@ public final class CompanionBrain {
         navigator.clearExactSpot(bot);
         final Location cur = bot.getLocation();
         final double horizDist = Math.hypot(cur.getX() - LOW_BOOTH_FLOOR_X, cur.getZ() - LOW_BOOTH_FLOOR_Z);
+        boolean wantCornerSneak = passiveReviving;
         if (horizDist > 0.75) {
+            // Returning to safe corner: cancel sneaking so we run normally!
+            setBotSneaking(bot, passiveReviving);
             navigator.moveToward(bot, safeCorner, 0.45, movementSpeed(handle, now), 0,
                     handle.randomSprintJumpActive(now), CompanionNavigator.NavPriority.OBJECTIVE);
         } else {
@@ -7311,8 +7316,24 @@ public final class CompanionBrain {
             if (visibleTarget == null) {
                 smoothTurnToAngles(bot, 90.0f, 0.0f, 8.0f);
             }
+            // Grandmaster/Elite told Trainee to crouch here to revive teammates (no knife-blocking):
+            // mostly stays crouched, with a funny chance to repeatedly crouch-uncrouch (sometimes
+            // interrupting revives, sometimes succeeding!).
+            if (!grandmasterUuids.isEmpty()) {
+                if (follow == null) {
+                    follow = new TraineeRefillFollowState();
+                    traineeRefillFollows.put(id, follow);
+                }
+                if (now >= follow.nextCrouchToggleRollAtMillis) {
+                    follow.nextCrouchToggleRollAtMillis = now + 1_000L + ThreadLocalRandom.current().nextLong(1_400L);
+                    if (ThreadLocalRandom.current().nextDouble() < 0.28) {
+                        follow.uncrouchUntilMillis = now + 250L + ThreadLocalRandom.current().nextLong(300L);
+                    }
+                }
+                wantCornerSneak = now >= follow.uncrouchUntilMillis;
+            }
+            setBotSneaking(bot, wantCornerSneak);
         }
-        setBotSneaking(bot, passiveReviving);
         if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
             aimAndShoot(handle, bot, gp, view, visibleTarget, now);
             handle.setLastAction("low safe corner -> " + targetName(visibleTarget));
