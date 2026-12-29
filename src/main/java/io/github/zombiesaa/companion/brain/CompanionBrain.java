@@ -233,6 +233,7 @@ public final class CompanionBrain {
     private final Map<UUID, WorldEnderSpot> worldEnderSpotAssignments = new HashMap<>();
     private final Map<UUID, Integer> giantPreAimAssignments = new HashMap<>();
     private final Map<UUID, String> traineeWindowClaims = new HashMap<>();
+    private final Set<UUID> grandmasterUuids = new HashSet<>();
     private final Map<UUID, UUID> activeReviversByTarget = new HashMap<>();
     private final Map<UUID, BotReservation> handsFreeRevivesByTarget = new HashMap<>();
     // Trainee (LOW) & Skilled (MID) imitation tracking: observe purchases, chest rolls, Zapper pulls, and window repairs
@@ -468,6 +469,7 @@ public final class CompanionBrain {
         worldEnderSpotAssignments.clear();
         giantPreAimAssignments.clear();
         traineeWindowClaims.clear();
+        grandmasterUuids.clear();
         activeReviversByTarget.clear();
         handsFreeRevivesByTarget.clear();
         observedArmorOrderByPlayer.clear();
@@ -585,7 +587,11 @@ public final class CompanionBrain {
         }
 
         // Record which downed players already have a companion actively sneaking right beside them
+        grandmasterUuids.clear();
         for (final CompanionHandle handle : handles) {
+            if (handle.tier() == CompanionTier.EXTREME) {
+                grandmasterUuids.add(handle.uuid());
+            }
             final Player bot = Bukkit.getPlayer(handle.uuid());
             final GamePlayer gp = view.player(handle.uuid());
             if (bot == null || !bot.isOnline() || gp == null || gp.isDowned() || gp.isDead()) {
@@ -1415,6 +1421,31 @@ public final class CompanionBrain {
                     threatClassifier(view, instaKill))) {
                 handle.setLastAction("keep distance blob");
                 return;
+            }
+        }
+
+        // 7a-yield. MID / LOW politely step away whenever a Grandmaster (EXTREME) bot comes to hold/repair
+        //           this window or opening post so lower tiers never crowd or block Grandmaster bots!
+        if (handle.tier() == CompanionTier.MID || handle.tier() == CompanionTier.LOW) {
+            final Location yieldFrom = findGrandmasterClaimingMySpot(bot, view);
+            if (yieldFrom != null) {
+                setBotSneaking(bot, passiveReviving);
+                handle.clearTraineeWatchedWindow();
+                traineeWindowClaims.remove(bot.getUniqueId());
+                final Vector away = bot.getLocation().toVector()
+                        .subtract(yieldFrom.toVector()).setY(0.0);
+                if (away.lengthSquared() < 0.01) {
+                    away.setX(ARENA_CENTER_X - bot.getLocation().getX());
+                    away.setZ(ARENA_CENTER_Z - bot.getLocation().getZ());
+                }
+                if (away.lengthSquared() > 0.01) {
+                    away.normalize().multiply(5.0);
+                    navigator.moveToward(bot, bot.getLocation().add(away), 1.2,
+                            movementSpeed(handle, now), 1, handle.randomSprintJumpActive(now),
+                            CompanionNavigator.NavPriority.IDLE);
+                    handle.setLastAction("yield spot to GM");
+                    return;
+                }
             }
         }
 
@@ -5711,11 +5742,56 @@ public final class CompanionBrain {
         navigator.syncYaw(bot, newYaw);
     }
 
+    /**
+     * Returns the location of a Grandmaster (EXTREME) bot if a MID/LOW bot is currently
+     * crowding a Grandmaster's opening post or standing beside a window that a Grandmaster
+     * is approaching/holding, so the lower-tier bot politely steps away.
+     */
+    private Location findGrandmasterClaimingMySpot(final Player bot, final GameView view) {
+        if (bot == null || view == null || grandmasterUuids.isEmpty()) {
+            return null;
+        }
+        final Location botLoc = bot.getLocation();
+        // 1. Crowding a Grandmaster's assigned opening post before first Shopping Spree
+        if (!firstShoppingSpreeTriggered) {
+            for (final Map.Entry<UUID, OpeningPost> entry : openingPostAssignments.entrySet()) {
+                if (!grandmasterUuids.contains(entry.getKey())) {
+                    continue;
+                }
+                final OpeningPost post = entry.getValue();
+                final double postDistSq = Math.pow(botLoc.getX() - post.x, 2)
+                        + Math.pow(botLoc.getZ() - post.z, 2);
+                if (postDistSq <= 3.8 * 3.8) {
+                    return new Location(bot.getWorld(), post.x, post.y, post.z);
+                }
+            }
+        }
+        // 2. Standing right beside a window while a Grandmaster bot is within 4.8m of that window
+        if (view.map() != null) {
+            for (final WindowDefinition w : view.map().windows()) {
+                final Location trig = blockCenter(bot, w.trigger());
+                if (!bot.getWorld().equals(trig.getWorld())
+                        || botLoc.distanceSquared(trig) > 3.2 * 3.2) {
+                    continue;
+                }
+                for (final UUID gmId : grandmasterUuids) {
+                    final Player gm = Bukkit.getPlayer(gmId);
+                    if (gm != null && gm.isOnline() && gm.getWorld().equals(trig.getWorld())
+                            && gm.getLocation().distanceSquared(trig) <= 4.8 * 4.8) {
+                        return gm.getLocation();
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
     private WindowDefinition selectBrokenWindow(final CompanionHandle handle, final Player bot,
                                                 final GameView view, final long now) {
         if (view.map() == null || view.session() == null) {
             return null;
         }
+        final boolean lowerTier = handle.tier() == CompanionTier.MID || handle.tier() == CompanionTier.LOW;
         final List<WindowDefinition> broken = view.map().windows().stream()
                 .filter(w -> view.session().getBrokenBoards(w.id()) > 0)
                 // Only repair Park Entrance windows — never wander into the 3 outer areas just to repair!
@@ -5723,6 +5799,8 @@ public final class CompanionBrain {
                         || "park_entrance".equalsIgnoreCase(w.area()))
                 .filter(w -> !CompanionNavigator.isInOuterArea(w.trigger().centerX(), w.trigger().centerZ()))
                 .filter(w -> bot.getLocation().distanceSquared(blockCenter(bot, w.trigger())) <= 32.0 * 32.0)
+                // MID / LOW never take a window assigned to a Grandmaster post or where a Grandmaster is nearby!
+                .filter(w -> !lowerTier || !isWindowReservedForGrandmaster(bot, w))
                 // Never walk to a window that has any zombie near it (breaking/exiting/camping)!
                 .filter(w -> !hasThreatNear(view, blockCenter(bot, w.trigger()), 9.0))
                 .sorted(Comparator.comparingDouble(w ->
@@ -5742,6 +5820,29 @@ public final class CompanionBrain {
             }
         }
         return null;
+    }
+
+    private boolean isWindowReservedForGrandmaster(final Player bot, final WindowDefinition w) {
+        if (w == null || grandmasterUuids.isEmpty()) {
+            return false;
+        }
+        if (!firstShoppingSpreeTriggered) {
+            for (final Map.Entry<UUID, OpeningPost> entry : openingPostAssignments.entrySet()) {
+                if (grandmasterUuids.contains(entry.getKey())
+                        && entry.getValue().windowId.equalsIgnoreCase(w.id())) {
+                    return true;
+                }
+            }
+        }
+        final Location trig = blockCenter(bot, w.trigger());
+        for (final UUID gmId : grandmasterUuids) {
+            final Player gm = Bukkit.getPlayer(gmId);
+            if (gm != null && gm.isOnline() && gm.getWorld().equals(trig.getWorld())
+                    && gm.getLocation().distanceSquared(trig) <= 5.0 * 5.0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

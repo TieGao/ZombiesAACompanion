@@ -15,7 +15,7 @@ public enum CompanionTier {
             EnumSet.of(CompanionAbility.FOLLOW_OWNER, CompanionAbility.SHOOT,
                     CompanionAbility.AUTO_RELOAD, CompanionAbility.FOLLOW_ORDERS)),
     MID("mid", "Mid / Skilled", "中档 / 熟练",
-            3.5, 420L, 8, 0.55, 650L, 750L,
+            2.4, 340L, 6, 0.68, 650L, 750L,
             EnumSet.of(CompanionAbility.FOLLOW_OWNER, CompanionAbility.SHOOT,
                     CompanionAbility.AUTO_RELOAD, CompanionAbility.FOLLOW_ORDERS,
                     CompanionAbility.HEADSHOT, CompanionAbility.WEAPON_SWITCH,
