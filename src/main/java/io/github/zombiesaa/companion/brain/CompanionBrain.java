@@ -268,6 +268,7 @@ public final class CompanionBrain {
     private long grandmasterRefillStartedAtMillis;
     private long grandmasterRefillActiveUntilMillis;
     private final Map<UUID, TraineeRefillFollowState> traineeRefillFollows = new HashMap<>();
+    private final Map<UUID, MidRefillFollowState> midRefillFollows = new HashMap<>();
 
     private static final double MID_BOOTH_TRAPDOOR_X = 14.50;
     private static final double MID_BOOTH_TRAPDOOR_Y = 72.19;
@@ -281,6 +282,16 @@ public final class CompanionBrain {
         long delayMillis;
         boolean willMimicRefill;
         boolean mimicDone;
+    }
+
+    private static final class MidRefillFollowState {
+        int tripId;
+        boolean active;
+        boolean done;
+        long nextBuyAtMillis;
+        long pauseUntilMillis;
+        long nextJumpRollAtMillis;
+        boolean sprintJumpRoll;
     }
     private long roundStartedAtMillis;
     private long allRemainingSpawnedSinceMillis;
@@ -522,6 +533,7 @@ public final class CompanionBrain {
         grandmasterRefillStartedAtMillis = 0L;
         grandmasterRefillActiveUntilMillis = 0L;
         traineeRefillFollows.clear();
+        midRefillFollows.clear();
         roundStartedAtMillis = 0L;
         allRemainingSpawnedSinceMillis = 0L;
         sawLiveZombieInTrackedRound = false;
@@ -6900,9 +6912,15 @@ public final class CompanionBrain {
     }
 
     /**
-     * R40-R100 Skilled (MID) defense: senses R40+ is dangerous (and hears Grandmaster's {@code o1}
-     * callout so it treats {@code o1} rounds as extra-high danger), perches on top of the iron
-     * trapdoor at {@code (14.50, 72.19, 14.50)} and shoots threats in FOV.
+     * R40-R100 Skilled (MID) defense:
+     * <ul>
+     *   <li>Senses R40+ is dangerous (and hears Grandmaster's {@code o1} callout).</li>
+     *   <li>During inter-round rest, when any gun reaches its ammo threshold and a Grandmaster
+     *       headed out to refill at least {@code 1.25s} ago, follows to the ammo station learning
+     *       sprint-jumps ({@code 40%} chance per jump attempt), refills ONLY threshold guns at a
+     *       slightly slower cadence ({@code 350ms} per gun), pauses {@code 0.75s} after buying,
+     *       then returns to the iron trapdoor {@code (14.50, 72.19, 14.50)}.</li>
+     * </ul>
      */
     private void tickMidLateTrapdoorDefense(final CompanionHandle handle, final Player bot,
                                             final GamePlayer gp, final GameView view,
@@ -6910,11 +6928,96 @@ public final class CompanionBrain {
                                             final LivingEntity visibleTarget,
                                             final boolean holdFire, final boolean passiveReviving) {
         final boolean o1Alert = o1CalledOutRound == round;
-        // Opportunistic refill when not in an o1 alert and safely clear of threats
-        if (!o1Alert && !passiveReviving && trySmartAutoRefill(handle, bot, gp, view, now, visibleTarget)) {
-            handle.setLastAction("mid r40+ refill");
-            return;
+        final boolean preRest = isPreRoundRest(view);
+        final Location refillStand = new Location(bot.getWorld(), -6.5, 71.0, 27.5);
+        final UUID id = bot.getUniqueId();
+        final long refillCost = ammoRefillCost(round);
+        final boolean hasThresholdGun = handle.has(CompanionAbility.AUTO_REFILL)
+                && gp.getGold() >= refillCost
+                && findUrgentRefillSlot(bot, gp, round) >= 0;
+
+        MidRefillFollowState midRefill = midRefillFollows.get(id);
+        final boolean gmDepartedOver1250ms = grandmasterRefillTripId > 0
+                && (now - grandmasterRefillStartedAtMillis) >= 1_250L
+                && now <= grandmasterRefillActiveUntilMillis + 3_500L;
+        if (preRest && hasThresholdGun && gmDepartedOver1250ms
+                && (midRefill == null || midRefill.tripId != grandmasterRefillTripId)) {
+            midRefill = new MidRefillFollowState();
+            midRefill.tripId = grandmasterRefillTripId;
+            midRefill.active = true;
+            midRefillFollows.put(id, midRefill);
         }
+
+        if (midRefill != null && midRefill.active && !midRefill.done) {
+            // Post-purchase 0.75s pause at the ammo station before running back
+            if (midRefill.pauseUntilMillis > 0L) {
+                if (now < midRefill.pauseUntilMillis) {
+                    navigator.brake(bot);
+                    setBotSneaking(bot, passiveReviving);
+                    if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
+                        aimAndShoot(handle, bot, gp, view, visibleTarget, now);
+                    }
+                    handle.setLastAction("mid refill pause");
+                    return;
+                }
+                midRefill.done = true;
+                midRefill.active = false;
+            } else if (!preRest && bot.getLocation().distance(refillStand) > 4.2) {
+                // Rest ended before we reached the station -> abort and hurry back to iron trapdoor
+                midRefill.done = true;
+                midRefill.active = false;
+            } else {
+                navigator.clearExactSpot(bot);
+                final double distToStation = bot.getLocation().distance(refillStand);
+                if (distToStation > 3.6) {
+                    // Learn sprint-jumping from Grandmaster: 40% chance per jump opportunity (~550ms)
+                    if (now >= midRefill.nextJumpRollAtMillis) {
+                        midRefill.sprintJumpRoll = ThreadLocalRandom.current().nextDouble() < 0.40;
+                        midRefill.nextJumpRollAtMillis = now + 550L;
+                    }
+                    navigator.moveToward(bot, refillStand, 0.9, VANILLA_SPRINT_SPEED, 0,
+                            midRefill.sprintJumpRoll, CompanionNavigator.NavPriority.OBJECTIVE);
+                    setBotSneaking(bot, passiveReviving);
+                    if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
+                        aimAndShoot(handle, bot, gp, view, visibleTarget, now);
+                    }
+                    handle.setLastAction("mid follow gm refill");
+                    return;
+                }
+                // At ammo station: refill ONLY threshold guns, slightly slower (1 gun per 350ms), then pause 0.75s
+                navigator.brake(bot);
+                setBotSneaking(bot, passiveReviving);
+                ComponentDefinition station = findComponent(view, ComponentType.AMMO_REFILL,
+                        "real_ammo_refill_parkentrance");
+                if (station == null) {
+                    station = nearestComponent(bot, view, ComponentType.AMMO_REFILL, null);
+                }
+                final int urgentSlot = findUrgentRefillSlot(bot, gp, round);
+                if (station == null || urgentSlot < 0 || gp.getGold() < refillCost) {
+                    midRefill.pauseUntilMillis = now + 750L;
+                    handle.setLastAction("mid refill pause");
+                    return;
+                }
+                faceTarget(bot, blockCenter(bot, station.trigger()));
+                if (now >= midRefill.nextBuyAtMillis) {
+                    final long goldBefore = gp.getGold();
+                    selectHotbarSync(bot, urgentSlot);
+                    actions.useComponent(bot, station.id());
+                    ServerPlayerInput.syncEquipment(bot);
+                    if (gp.getGold() < goldBefore) {
+                        midRefill.nextBuyAtMillis = now + 350L;
+                        if (findUrgentRefillSlot(bot, gp, round) < 0 || gp.getGold() < refillCost) {
+                            midRefill.pauseUntilMillis = now + 750L;
+                        }
+                    } else {
+                        midRefill.pauseUntilMillis = now + 750L;
+                    }
+                }
+                handle.setLastAction("mid refill threshold gun");
+                return;
+            }
+        }
+
         final Location trapdoorSpot = new Location(bot.getWorld(),
                 MID_BOOTH_TRAPDOOR_X, MID_BOOTH_TRAPDOOR_Y, MID_BOOTH_TRAPDOOR_Z);
         final Location cur = bot.getLocation();
@@ -6923,8 +7026,16 @@ public final class CompanionBrain {
             navigator.clearExactSpot(bot);
             final Location approach = new Location(bot.getWorld(),
                     MID_BOOTH_TRAPDOOR_X, 71.0, MID_BOOTH_TRAPDOOR_Z);
-            navigator.moveToward(bot, approach, 0.55, movementSpeed(handle, now), 0,
-                    handle.randomSprintJumpActive(now), CompanionNavigator.NavPriority.OBJECTIVE);
+            boolean returnSprintJump = handle.randomSprintJumpActive(now);
+            if (midRefill != null && midRefill.done && now <= midRefill.pauseUntilMillis + 8_000L) {
+                if (now >= midRefill.nextJumpRollAtMillis) {
+                    midRefill.sprintJumpRoll = ThreadLocalRandom.current().nextDouble() < 0.40;
+                    midRefill.nextJumpRollAtMillis = now + 550L;
+                }
+                returnSprintJump = midRefill.sprintJumpRoll;
+            }
+            navigator.moveToward(bot, approach, 0.55, VANILLA_SPRINT_SPEED, 0,
+                    returnSprintJump, CompanionNavigator.NavPriority.OBJECTIVE);
         } else {
             // Hop cleanly onto the y=72.19 iron trapdoor and hold position facing west toward the plaza
             navigator.holdExactSpot(bot, trapdoorSpot, 0.18, true, false, 90.0f, 0.0f, 300L);
