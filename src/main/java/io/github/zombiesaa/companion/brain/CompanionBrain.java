@@ -615,10 +615,19 @@ public final class CompanionBrain {
             }
         }
 
-        // Evaluate squad-wide R25+ Healer demotion & pre-R25 economy sharing/yielding
-        if (!firstShoppingSpreeTriggered && view.session() != null
-                && view.session().isPowerUpActive(PowerUpType.SHOPPING_SPREE, now)) {
+        // Evaluate squad-wide R25+ Healer demotion & pre-R25 economy sharing/yielding.
+        // Also auto-infer firstShoppingSpreeTriggered on /zb continue (e.g. resumed at R8+ or with
+        // Roller Coaster already open) so bots NEVER fall back to R1-R4 opening A/B/C/D posts mid-game!
+        final boolean coasterAlreadyOpen = isDoorOpen(view, DOOR_ROLLER_COASTER);
+        if (!firstShoppingSpreeTriggered
+                && (coasterAlreadyOpen || view.round() >= 8
+                || (view.session() != null && view.session().isPowerUpActive(PowerUpType.SHOPPING_SPREE, now)))) {
             firstShoppingSpreeTriggered = true;
+        }
+        if (firstShoppingSpreeTriggered) {
+            for (final CompanionHandle h : handles) {
+                h.markSawShoppingSpree();
+            }
         }
         updateSquadRolesAndYielding(view, handles);
         updateShoppingSpreeRoles(view, handles, now);
