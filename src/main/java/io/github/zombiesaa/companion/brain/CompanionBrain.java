@@ -194,6 +194,8 @@ public final class CompanionBrain {
     private static final float GIANT_DPS_YAW = -2.10f;
     private static final float GIANT_DPS_PITCH = -16.05f;
     private static final double PASSIVE_REVIVE_RADIUS = 2.9;
+    private static final double HANDS_FREE_REVIVE_REACH = 3.6;
+    private static final long HANDS_FREE_REVIVE_LEASE_MILLIS = 2_000L;
 
     // Parity constants from ThreatUtils / SmartHandler / GiantWarningSequence
     private static final long GIANT_WARNING_LEAD_MILLIS = 9_000L;
@@ -224,6 +226,7 @@ public final class CompanionBrain {
     private final Map<UUID, OpeningPost> openingPostAssignments = new HashMap<>();
     private final Map<UUID, WorldEnderSpot> worldEnderSpotAssignments = new HashMap<>();
     private final Map<UUID, UUID> activeReviversByTarget = new HashMap<>();
+    private final Map<UUID, BotReservation> handsFreeRevivesByTarget = new HashMap<>();
     private UUID trackedSessionId;
     private UUID doorFundCarrierUuid;
     private String doorFundCarrierName;
@@ -437,6 +440,7 @@ public final class CompanionBrain {
         openingPostAssignments.clear();
         worldEnderSpotAssignments.clear();
         activeReviversByTarget.clear();
+        handsFreeRevivesByTarget.clear();
         trackedSessionId = null;
         doorFundCarrierUuid = null;
         doorFundCarrierName = null;
@@ -475,7 +479,17 @@ public final class CompanionBrain {
         luckyChest.pruneExpired(now);
         powerUpReservations.entrySet().removeIf(e -> now > e.getValue().untilMillis);
         windowRepairReservations.entrySet().removeIf(e -> now > e.getValue().untilMillis);
+        handsFreeRevivesByTarget.entrySet().removeIf(e -> {
+            if (now > e.getValue().untilMillis) {
+                return true;
+            }
+            final GamePlayer targetGp = view.player(e.getKey());
+            return targetGp == null || !targetGp.isDowned() || targetGp.isDead();
+        });
         activeReviversByTarget.clear();
+        for (final Map.Entry<UUID, BotReservation> entry : handsFreeRevivesByTarget.entrySet()) {
+            activeReviversByTarget.put(entry.getKey(), entry.getValue().botId);
+        }
 
         // Track when all remaining zombies of the current round have spawned (server-side exact last wave!)
         final int curRound = view.round();
@@ -670,12 +684,20 @@ public final class CompanionBrain {
         final boolean holdFireForSaveOne = saveOneActive && view.remainingZombies() <= 1;
         final double selfHealthRatio = bot.getHealth() / Math.max(1.0, bot.getMaxHealth());
 
-        // Passive close-range crouch revive (<= 2.9m, ReviveService radius is 3.0m):
-        // Works simultaneously with booth hold, knife blocking, and shooting so EVERYONE
-        // inside the late-game booth revives downed teammates instantly without leaving cover!
+        // Passive close-range revive (<= 2.9m, or <= 3.6m hands-free hitbox hit for Grandmaster/HIGH):
+        // Grandmaster/HIGH bots accurately click the corpse Mannequin hitbox to trigger a hands-free
+        // revive so they keep full mobility/kiting/shooting without crouching in place; lower tiers
+        // (or fallback if no corpse entity is found) keep holding Shift.
         final Player adjacentDowned = handle.has(CompanionAbility.REVIVE)
-                ? nearestDownedWithin(bot, view, PASSIVE_REVIVE_RADIUS) : null;
-        final boolean passiveReviving = adjacentDowned != null;
+                ? nearestDownedWithin(bot, view,
+                (handle.tier() == CompanionTier.EXTREME || handle.tier() == CompanionTier.HIGH)
+                        ? HANDS_FREE_REVIVE_REACH : PASSIVE_REVIVE_RADIUS) : null;
+        final boolean triggeredHandsFree = adjacentDowned != null
+                && (handle.tier() == CompanionTier.EXTREME || handle.tier() == CompanionTier.HIGH)
+                && tryHandsFreeHitboxRevive(handle, bot, adjacentDowned, now);
+        final boolean passiveReviving = adjacentDowned != null && !triggeredHandsFree
+                && bot.getLocation().distanceSquared(downedLocation(bot, adjacentDowned))
+                <= PASSIVE_REVIVE_RADIUS * PASSIVE_REVIVE_RADIUS;
         if (passiveReviving) {
             setBotSneaking(bot, true);
         }
@@ -895,10 +917,16 @@ public final class CompanionBrain {
         }
 
         final Player downed = reviveCandidate;
-        if (downed != null && now >= handle.reviveBackoffUntilMillis()) {
+        if (downed != null && now >= handle.reviveBackoffUntilMillis()
+                && !handsFreeRevivesByTarget.containsKey(downed.getUniqueId())) {
             final Location corpseLoc = downedLocation(bot, downed);
             final double distance = bot.getLocation().distance(corpseLoc);
-            if (distance <= PASSIVE_REVIVE_RADIUS) {
+            if ((handle.tier() == CompanionTier.EXTREME || handle.tier() == CompanionTier.HIGH)
+                    && distance <= HANDS_FREE_REVIVE_REACH
+                    && tryHandsFreeHitboxRevive(handle, bot, downed, now)) {
+                // Hands-free hitbox revive triggered — do not freeze or crouch on the corpse;
+                // fall through immediately to keep dodging, kiting, shooting, or holding booth.
+            } else if (distance <= PASSIVE_REVIVE_RADIUS) {
                 setBotSneaking(bot, true);
                 activeReviversByTarget.put(downed.getUniqueId(), bot.getUniqueId());
                 if (!boothRound) {
@@ -1656,12 +1684,15 @@ public final class CompanionBrain {
                                                 final GameView view, final Player downed,
                                                 final long now, final boolean boothRound,
                                                 final double selfHealthRatio) {
-        if (downed == null || now < handle.reviveBackoffUntilMillis()) {
+        if (downed == null || now < handle.reviveBackoffUntilMillis()
+                || handsFreeRevivesByTarget.containsKey(downed.getUniqueId())) {
             return false;
         }
         final Location corpseLoc = downedLocation(bot, downed);
         final double distance = bot.getLocation().distance(corpseLoc);
-        if (distance <= PASSIVE_REVIVE_RADIUS) {
+        final double triggerRadius = (handle.tier() == CompanionTier.EXTREME || handle.tier() == CompanionTier.HIGH)
+                ? HANDS_FREE_REVIVE_REACH : PASSIVE_REVIVE_RADIUS;
+        if (distance <= triggerRadius) {
             return false;
         }
         final UUID activeReviver = activeReviversByTarget.get(downed.getUniqueId());
@@ -4243,18 +4274,62 @@ public final class CompanionBrain {
      * distance to the sleeping Mannequin corpse if present, falling back to player pos).
      */
     private Location downedLocation(final Player bot, final Player downed) {
-        final Location base = downed.getLocation();
-        if (bot.getWorld() == null || !bot.getWorld().equals(base.getWorld())) {
-            return base;
+        final org.bukkit.entity.Mannequin corpse = findDownedCorpseMannequin(bot, downed);
+        return corpse != null ? corpse.getLocation() : downed.getLocation();
+    }
+
+    private org.bukkit.entity.Mannequin findDownedCorpseMannequin(final Player bot, final Player downed) {
+        if (bot == null || downed == null || bot.getWorld() == null
+                || !bot.getWorld().equals(downed.getWorld())) {
+            return null;
         }
-        for (final Entity entity : bot.getWorld().getNearbyEntities(base, 4.0, 3.0, 4.0)) {
+        final Location base = downed.getLocation();
+        org.bukkit.entity.Mannequin best = null;
+        double bestDistSq = 3.5 * 3.5;
+        for (final Entity entity : bot.getWorld().getNearbyEntities(base, 4.0, 3.5, 4.0)) {
             if (entity instanceof org.bukkit.entity.Mannequin m && m.isValid()) {
-                if (m.getLocation().distanceSquared(base) <= 3.0 * 3.0) {
-                    return m.getLocation();
+                final double distSq = m.getLocation().distanceSquared(base);
+                if (distSq <= bestDistSq) {
+                    bestDistSq = distSq;
+                    best = m;
                 }
             }
         }
-        return base;
+        return best;
+    }
+
+    /**
+     * Triggers the server's hands-free hitbox revive by aiming directly at the downed
+     * teammate's sleeping Mannequin bounding-box center and firing an entity interaction.
+     * Once started, the reviver does not need to crouch or stay locked in place.
+     */
+    private boolean tryHandsFreeHitboxRevive(final CompanionHandle handle, final Player bot,
+                                             final Player downed, final long now) {
+        if (downed == null) {
+            return false;
+        }
+        final BotReservation existing = handsFreeRevivesByTarget.get(downed.getUniqueId());
+        if (existing != null && now <= existing.untilMillis) {
+            return true;
+        }
+        final org.bukkit.entity.Mannequin corpse = findDownedCorpseMannequin(bot, downed);
+        if (corpse == null || !corpse.isValid() || !bot.getWorld().equals(corpse.getWorld())) {
+            return false;
+        }
+        final org.bukkit.util.Vector center = corpse.getBoundingBox().getCenter();
+        final Location hitboxCenter = new Location(corpse.getWorld(), center.getX(), center.getY(), center.getZ());
+        if (bot.getEyeLocation().distanceSquared(hitboxCenter) > (HANDS_FREE_REVIVE_REACH + 0.6) * (HANDS_FREE_REVIVE_REACH + 0.6)
+                && bot.getLocation().distanceSquared(corpse.getLocation()) > HANDS_FREE_REVIVE_REACH * HANDS_FREE_REVIVE_REACH) {
+            return false;
+        }
+        swingAndFace(bot, hitboxCenter);
+        Bukkit.getPluginManager().callEvent(new org.bukkit.event.player.PlayerInteractEntityEvent(
+                bot, corpse, org.bukkit.inventory.EquipmentSlot.HAND));
+        handsFreeRevivesByTarget.put(downed.getUniqueId(),
+                new BotReservation(bot.getUniqueId(), 0.0, now + HANDS_FREE_REVIVE_LEASE_MILLIS));
+        activeReviversByTarget.put(downed.getUniqueId(), bot.getUniqueId());
+        handle.setLastAction("hands-free revive " + downed.getName());
+        return true;
     }
 
     /**
