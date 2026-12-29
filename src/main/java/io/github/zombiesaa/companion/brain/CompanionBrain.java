@@ -1943,7 +1943,7 @@ public final class CompanionBrain {
                 lastWaveSettled = (now - roundStartedAtMillis) >= (lastWaveAtMs + 6_000L);
             }
         }
-        if (!lastWaveSettled || view.liveZombies().size() > 6) {
+        if (!lastWaveSettled) {
             return false;
         }
         // On late X1 Zombie Wolf rounds (R61/71/81/91), do NOT step out while an active wolf PACK (>= 3)
@@ -2050,7 +2050,8 @@ public final class CompanionBrain {
             return false;
         }
         if (isDangerousOldOne(mob) || isGiant(mob) || isMiniSpaceBlaster(mob)
-                || isWorldEnder(mob) || isDaBomb(mob)) {
+                || isWorldEnder(mob) || isDaBomb(mob)
+                || isFireLord(mob) || isMoltenZombie(mob)) {
             return true;
         }
         return mob instanceof org.bukkit.entity.Creeper creeper
