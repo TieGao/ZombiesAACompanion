@@ -203,6 +203,9 @@ public final class CompanionBrain {
     private UUID trackedSessionId;
     private UUID doorFundCarrierUuid;
     private String doorFundCarrierName;
+    private UUID spreeDoorOpenerUuid;
+    private UUID spreeRollerUuid;
+    private UUID spreePickupRunnerUuid;
     private int trackedWaveRound = -1;
     private long roundStartedAtMillis;
     private long allRemainingSpawnedSinceMillis;
@@ -410,6 +413,9 @@ public final class CompanionBrain {
         trackedSessionId = null;
         doorFundCarrierUuid = null;
         doorFundCarrierName = null;
+        spreeDoorOpenerUuid = null;
+        spreeRollerUuid = null;
+        spreePickupRunnerUuid = null;
         trackedWaveRound = -1;
         roundStartedAtMillis = 0L;
         allRemainingSpawnedSinceMillis = 0L;
@@ -501,6 +507,7 @@ public final class CompanionBrain {
 
         // Evaluate squad-wide R25+ Healer demotion & pre-R25 economy sharing/yielding
         updateSquadRolesAndYielding(view, handles);
+        updateShoppingSpreeRoles(view, handles, now);
 
         // Round >= 4 Door-Fund Yielding:
         // If Roller Coaster is still closed and NO live companion has reached 1,500G yet,
@@ -2530,17 +2537,17 @@ public final class CompanionBrain {
                                          final LivingEntity threat, final boolean holdFire) {
         final boolean coasterOpen = isDoorOpen(view, DOOR_ROLLER_COASTER);
         if (!coasterOpen) {
-            if (gp.getGold() >= 1_500L && handle.has(CompanionAbility.OPEN_DOORS)) {
-                if (threat != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
-                    aimAndShoot(handle, bot, gp, view, threat, now);
-                }
-                return approachAndOpenDoor(handle, bot, view, DOOR_ROLLER_COASTER);
+            final boolean assignedOpener = spreeDoorOpenerUuid == null
+                    || spreeDoorOpenerUuid.equals(bot.getUniqueId());
+            if (assignedOpener && gp.getGold() >= 1_500L && handle.has(CompanionAbility.OPEN_DOORS)) {
+                navigator.clearAimLock(bot);
+                return approachAndOpenDoorSprintJump(handle, bot, view, DOOR_ROLLER_COASTER);
             }
             return false;
         }
-        final long chestCost = view.session() == null
-                ? 100L : view.session().getLuckyChestCost(1_000L, now);
-        if (gp.getGold() < chestCost || now < handle.nextShopAtMillis()) {
+        // Only the single designated chest roller rushes/rolls the Lucky Chest during Shopping Spree!
+        if (spreeRollerUuid != null && !spreeRollerUuid.equals(bot.getUniqueId())) {
+            releaseChestApproachReservation(DEFAULT_LUCKY_CHEST_ID, bot.getUniqueId());
             return false;
         }
         final ComponentDefinition chest = findComponent(view, ComponentType.LUCKY_CHEST,
@@ -2553,21 +2560,56 @@ public final class CompanionBrain {
             releaseChestApproachReservation(chest.id(), bot.getUniqueId());
             return false;
         }
-        // Check true world state across the entire map: never pile onto a busy chest!
+        final long chestCost = view.session() == null
+                ? 100L : view.session().getLuckyChestCost(1_000L, now);
+        final double distToStand = bot.getLocation().distance(stand);
         final ChestState chestState = inspectLuckyChest(bot.getWorld(), view, chest, now);
+
+        // If THIS bot owns the currently spinning/revealing chest during Shopping Spree,
+        // stay right beside the chest instead of running back out to Park Entrance!
         if (chestState.state() != ChestVisualState.IDLE) {
+            if (isChestOwnedBy(chestState, bot)) {
+                if (distToStand > 2.8) {
+                    navigator.clearAimLock(bot);
+                    navigator.moveTowardSprintJump(bot, stand, 0.8, movementSpeed(handle.tier()), 0);
+                } else {
+                    navigator.brake(bot);
+                    if (threat != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
+                        aimAndShoot(handle, bot, gp, view, threat, now);
+                    }
+                }
+                handle.setLastAction("spree wait chest");
+                return true;
+            }
+            releaseChestApproachReservation(chest.id(), bot.getUniqueId());
+            return false;
+        }
+
+        if (gp.getGold() < chestCost) {
             releaseChestApproachReservation(chest.id(), bot.getUniqueId());
             return false;
         }
         // Only one companion should walk up to roll an idle chest at a time
-        if (!tryReserveChestApproach(chest.id(), bot, bot.getLocation().distanceSquared(stand), now)) {
+        if (!tryReserveChestApproach(chest.id(), bot, distToStand * distToStand, now)) {
             return false;
         }
-        if (bot.getLocation().distance(stand) > 2.8) {
-            navigator.moveToward(bot, stand, 0.8, movementSpeed(handle.tier()), 0);
-            if (threat != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
-                aimAndShoot(handle, bot, gp, view, threat, now);
+        // Brief post-claim/post-roll cooldown while already standing at the chest:
+        // hold position and immediately re-roll instead of running away and coming back!
+        if (now < handle.nextShopAtMillis()) {
+            if (distToStand <= 4.5) {
+                navigator.brake(bot);
+                if (threat != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
+                    aimAndShoot(handle, bot, gp, view, threat, now);
+                }
+                handle.setLastAction("spree ready re-roll");
+                return true;
             }
+            return false;
+        }
+        if (distToStand > 2.8) {
+            // Shopping Spree rush: run straight with forward sprint-jumping & no head-whipping!
+            navigator.clearAimLock(bot);
+            navigator.moveTowardSprintJump(bot, stand, 0.8, movementSpeed(handle.tier()), 0);
             handle.setLastAction("spree -> chest");
             return true;
         }
@@ -3430,18 +3472,32 @@ public final class CompanionBrain {
 
     private boolean approachAndOpenDoor(final CompanionHandle handle, final Player bot,
                                         final GameView view, final String doorId) {
-        final Location stand = switch (doorId) {
+        return approachDoorStand(handle, bot, view, doorId, doorStandOverride(bot, doorId), false);
+    }
+
+    private boolean approachAndOpenDoorSprintJump(final CompanionHandle handle, final Player bot,
+                                                  final GameView view, final String doorId) {
+        return approachDoorStand(handle, bot, view, doorId, doorStandOverride(bot, doorId), true);
+    }
+
+    private Location doorStandOverride(final Player bot, final String doorId) {
+        return switch (doorId) {
             case DOOR_ROLLER_COASTER -> new Location(bot.getWorld(), -11.5, 71.0, 21.5);
             case DOOR_FERRIS_WHEEL -> new Location(bot.getWorld(), 10.5, 71.0, 21.5);
             case DOOR_BUMPER_CARS -> new Location(bot.getWorld(), 10.5, 71.0, 4.5);
             default -> null;
         };
-        return approachDoorStand(handle, bot, view, doorId, stand);
     }
 
     private boolean approachDoorStand(final CompanionHandle handle, final Player bot,
                                       final GameView view, final String doorId,
                                       final Location standOverride) {
+        return approachDoorStand(handle, bot, view, doorId, standOverride, false);
+    }
+
+    private boolean approachDoorStand(final CompanionHandle handle, final Player bot,
+                                      final GameView view, final String doorId,
+                                      final Location standOverride, final boolean sprintJump) {
         final DoorDefinition door = findDoor(view, doorId);
         if (door == null) {
             return false;
@@ -3454,12 +3510,18 @@ public final class CompanionBrain {
             faceTarget(bot, blockCenter(bot, door.trigger()));
             actions.openDoor(bot, door.id());
             navigator.brake(bot);
-            handle.setNextShopAtMillis(System.currentTimeMillis() + 1_200L);
+            handle.setNextShopAtMillis(System.currentTimeMillis() + (sprintJump ? 400L : 1_200L));
             handle.setLastAction("open " + door.id());
             return true;
         }
-        navigator.moveToward(bot, target, 0.85, movementSpeed(handle.tier()), standOverride != null ? 0 : 1,
-                CompanionNavigator.NavPriority.OBJECTIVE);
+        if (sprintJump) {
+            navigator.clearAimLock(bot);
+            navigator.moveTowardSprintJump(bot, target, 0.85, movementSpeed(handle.tier()),
+                    standOverride != null ? 0 : 1);
+        } else {
+            navigator.moveToward(bot, target, 0.85, movementSpeed(handle.tier()), standOverride != null ? 0 : 1,
+                    CompanionNavigator.NavPriority.OBJECTIVE);
+        }
         handle.setLastAction("go " + door.id());
         return true;
     }
@@ -3658,7 +3720,7 @@ public final class CompanionBrain {
         actions.useComponent(bot, chest.id());
         ServerPlayerInput.syncEquipment(bot);
         navigator.brake(bot);
-        handle.setNextShopAtMillis(now + (shoppingSpree ? 1_500L : 1_100L));
+        handle.setNextShopAtMillis(now + (shoppingSpree ? 350L : 1_100L));
         handle.setLastAction(actionName);
         luckyChest.releaseChestApproachReservation(chest.id(), bot.getUniqueId());
         if (gp.getGold() < goldBefore) {
@@ -3725,11 +3787,18 @@ public final class CompanionBrain {
         if (targetSlot < 0) {
             return false;
         }
+        final boolean spreeNow = view.session() != null
+                && view.session().isPowerUpActive(PowerUpType.SHOPPING_SPREE, now);
         final Location stand = luckyChestStandLocation(bot.getWorld(), chest);
         if (bot.getLocation().distance(stand) > 2.8) {
-            navigator.moveToward(bot, stand, 0.8, movementSpeed(handle.tier()), 0);
-            if (threat != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
-                aimAndShoot(handle, bot, gp, view, threat, now);
+            if (spreeNow) {
+                navigator.clearAimLock(bot);
+                navigator.moveTowardSprintJump(bot, stand, 0.8, movementSpeed(handle.tier()), 0);
+            } else {
+                navigator.moveToward(bot, stand, 0.8, movementSpeed(handle.tier()), 0);
+                if (threat != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
+                    aimAndShoot(handle, bot, gp, view, threat, now);
+                }
             }
             handle.setLastAction("claim chest reward");
             return true;
@@ -3739,8 +3808,10 @@ public final class CompanionBrain {
         actions.useComponent(bot, chest.id());
         ServerPlayerInput.syncEquipment(bot);
         navigator.brake(bot);
-        releaseChestApproachReservation(chest.id(), bot.getUniqueId());
-        handle.setNextShopAtMillis(now + 1_200L);
+        if (!spreeNow) {
+            releaseChestApproachReservation(chest.id(), bot.getUniqueId());
+        }
+        handle.setNextShopAtMillis(now + (spreeNow ? 350L : 1_200L));
         handle.setLastAction("claimed reward");
         return true;
     }
@@ -3936,6 +4007,140 @@ public final class CompanionBrain {
             }
         }
         return base;
+    }
+
+    /**
+     * Coordinates Shopping Spree roles across all live companions so they never fight over
+     * the Lucky Chest or all chase the same Shopping Spree Power-Up:
+     * <ul>
+     *   <li><b>Door Opener</b>: when Roller Coaster is closed, the richest bot with >= 1,500G opens it.</li>
+     *   <li><b>Single Chest Roller</b>: only ONE bot rolls the chest — if the door opener has >= 1,800G
+     *       and more post-door gold than others, it rolls too; if it only has ~1,500G to open the door,
+     *       the 2nd-richest bot with gold is assigned to roll the chest!</li>
+     *   <li><b>Spree Power-Up Runner</b>: broke / non-roller bots (or a bot already right next to the
+     *       drop <= 6m) are assigned to pick up the Shopping Spree Power-Up.</li>
+     * </ul>
+     */
+    private void updateShoppingSpreeRoles(final GameView view, final Collection<CompanionHandle> handles,
+                                          final long now) {
+        spreeDoorOpenerUuid = null;
+        spreePickupRunnerUuid = null;
+        final boolean coasterOpen = isDoorOpen(view, DOOR_ROLLER_COASTER);
+        final long chestCost = view.session() == null
+                ? 100L : view.session().getLuckyChestCost(1_000L, now);
+
+        record BotEcon(UUID id, Player bot, CompanionHandle handle, long gold, boolean wantsChest) {
+        }
+        final List<BotEcon> alive = new java.util.ArrayList<>();
+        for (final CompanionHandle h : handles) {
+            final Player b = Bukkit.getPlayer(h.uuid());
+            final GamePlayer gp = view.player(h.uuid());
+            if (b == null || !b.isOnline() || b.isDead()
+                    || gp == null || gp.isDowned() || gp.isDead()) {
+                continue;
+            }
+            final boolean wants = h.has(CompanionAbility.LUCKY_CHEST) && (!h.isSupportHealer()
+                    ? !hasGraduatedLoadout(b, gp)
+                    : (!ownsFamily(b, WeaponFamily.ZAPPER) || gp.getSkill() != SkillType.HEAL));
+            alive.add(new BotEcon(b.getUniqueId(), b, h, gp.getGold(), wants));
+        }
+        if (alive.isEmpty()) {
+            spreeRollerUuid = null;
+            return;
+        }
+        alive.sort((a, b) -> Long.compare(b.gold, a.gold));
+
+        // 1. Door opener & single Lucky Chest roller
+        if (!coasterOpen) {
+            BotEcon opener = null;
+            for (final BotEcon be : alive) {
+                if (be.gold >= DOOR_ROLLER_COASTER_COST && be.handle.has(CompanionAbility.OPEN_DOORS)) {
+                    opener = be;
+                    break;
+                }
+            }
+            if (opener != null) {
+                spreeDoorOpenerUuid = opener.id;
+                final long openerLeftover = opener.gold - DOOR_ROLLER_COASTER_COST;
+                BotEcon secondRoller = null;
+                for (final BotEcon be : alive) {
+                    if (!be.id.equals(opener.id) && be.wantsChest && be.gold >= 100L) {
+                        secondRoller = be;
+                        break;
+                    }
+                }
+                if (opener.wantsChest && opener.gold >= 1_800L
+                        && (secondRoller == null || openerLeftover >= secondRoller.gold)) {
+                    spreeRollerUuid = opener.id;
+                } else if (secondRoller != null) {
+                    spreeRollerUuid = secondRoller.id;
+                } else if (opener.wantsChest && openerLeftover >= 100L) {
+                    spreeRollerUuid = opener.id;
+                } else {
+                    spreeRollerUuid = null;
+                }
+            } else {
+                spreeRollerUuid = alive.stream()
+                        .filter(be -> be.wantsChest && be.gold >= 100L)
+                        .map(be -> be.id).findFirst().orElse(null);
+            }
+        } else {
+            boolean keepCurrent = false;
+            if (spreeRollerUuid != null) {
+                for (final BotEcon be : alive) {
+                    if (be.id.equals(spreeRollerUuid) && be.wantsChest && be.gold >= chestCost) {
+                        keepCurrent = true;
+                        break;
+                    }
+                }
+            }
+            if (!keepCurrent) {
+                spreeRollerUuid = alive.stream()
+                        .filter(be -> be.wantsChest && be.gold >= chestCost)
+                        .map(be -> be.id).findFirst().orElse(null);
+            }
+        }
+
+        // 2. Shopping Spree Power-Up pickup runner: prefer broke / non-roller bot, or closest bot within 6m
+        if (view.world() != null) {
+            Item spreeDrop = null;
+            for (final Item item : view.world().getEntitiesByClass(Item.class)) {
+                if (item != null && item.isValid() && !item.isDead()
+                        && item.getItemStack().getType() == Material.ENDER_CHEST
+                        && actions.isPowerUpItem(item)) {
+                    spreeDrop = item;
+                    break;
+                }
+            }
+            if (spreeDrop != null) {
+                final Location dropLoc = spreeDrop.getLocation();
+                UUID bestRunner = null;
+                double bestScore = Double.NEGATIVE_INFINITY;
+                for (final BotEcon be : alive) {
+                    if (!be.handle.has(CompanionAbility.PICKUP_POWERUPS)
+                            || be.handle.isPowerUpAbandoned(spreeDrop.getUniqueId())) {
+                        continue;
+                    }
+                    final double dist = be.bot.getLocation().distance(dropLoc);
+                    if (dist > 34.0) {
+                        continue;
+                    }
+                    final boolean isBusyRichRole = be.id.equals(spreeRollerUuid)
+                            || be.id.equals(spreeDoorOpenerUuid);
+                    double score = -dist * 2.5;
+                    if (!isBusyRichRole) {
+                        score += 1_000.0 - Math.min(400.0, be.gold * 0.15);
+                    } else if (dist <= 6.0) {
+                        score += 950.0;
+                    }
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestRunner = be.id;
+                    }
+                }
+                spreePickupRunnerUuid = bestRunner;
+            }
+        }
     }
 
     private void setBotSneaking(final Player bot, final boolean sneaking) {
@@ -4184,6 +4389,11 @@ public final class CompanionBrain {
                 continue;
             }
             final Material mat = item.getItemStack().getType();
+            // Shopping Spree Power-Up: only the designated runner (broke / non-roller or closest <= 6m) picks it up
+            if (mat == Material.ENDER_CHEST && spreePickupRunnerUuid != null
+                    && !spreePickupRunnerUuid.equals(bot.getUniqueId())) {
+                continue;
+            }
             // Avoid trekking into the 3 outer areas just for a distant non-Spree Power-Up
             if (mat != Material.ENDER_CHEST && dist > 8.0
                     && CompanionNavigator.isInOuterArea(item.getLocation().getX(), item.getLocation().getZ())) {
