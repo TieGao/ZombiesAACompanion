@@ -657,8 +657,10 @@ public final class CompanionBrain {
                 && view.session().isPowerUpActive(PowerUpType.SHOPPING_SPREE, now);
         if (shoppingSpree) {
             final boolean spreeNeedsBoost = handle.isSupportHealer()
-                    ? (!ownsFamily(bot, WeaponFamily.ZAPPER) || (round < 30 && gp.getSkill() != SkillType.HEAL))
-                    : !hasGraduatedLoadout(bot, gp);
+                    ? (!CompanionWeaponInventory.hasGraduatedWeapons(actions, bot)
+                    || (round < 30 && gp.getSkill() != SkillType.HEAL))
+                    : (!hasGraduatedLoadout(bot, gp)
+                    || !CompanionWeaponInventory.hasGraduatedWeapons(actions, bot));
             if (spreeNeedsBoost && handle.chestDesire() < 25) {
                 handle.adjustChestDesire(25 - handle.chestDesire()); // 100G Spree is cheap enough to try rolling
             }
@@ -1038,10 +1040,10 @@ public final class CompanionBrain {
         }
 
         // 3. Shopping Spree high-priority rush (open Roller Coaster door & roll Lucky Chest)
-        // Healers also take advantage of 100G Spree rolls if they still lack Heal skill (or < R25 without Zapper).
+        // Roll whenever missing core loadout OR missing a 2nd chest DPS weapon (Rainbow / Gold Digger / DBSG)!
         final boolean spreeUsefulForRole = !handle.isSupportHealer()
-                ? !hasGraduatedLoadout(bot, gp)
-                : (!ownsFamily(bot, WeaponFamily.ZAPPER) || gp.getSkill() != SkillType.HEAL);
+                ? (!hasGraduatedLoadout(bot, gp) || !CompanionWeaponInventory.hasGraduatedWeapons(actions, bot))
+                : (!CompanionWeaponInventory.hasGraduatedWeapons(actions, bot) || gp.getSkill() != SkillType.HEAL);
         if (shoppingSpree && handle.has(CompanionAbility.LUCKY_CHEST) && spreeUsefulForRole) {
             if (tryShoppingSpreeRush(handle, bot, gp, view, now, visibleTarget, holdFire)) {
                 announceStage(handle, bot, gp, view, now,
@@ -1758,14 +1760,14 @@ public final class CompanionBrain {
         if (!handle.has(CompanionAbility.ECONOMY) || gp == null || view == null || view.session() == null) {
             return false;
         }
-        // Strict pre-wave safety cutoff: if not in round-clear break and Wave 1 is < 3.5s away,
+        // Strict pre-wave safety cutoff: if not in round-clear break and Wave 1 is < 4.0s away,
         // stop upgrading and return straight to the booth!
         if (!view.session().isRoundClear() && view.map() != null && roundStartedAtMillis > 0L) {
             final RoundDefinition roundDef = view.map()
                     .round(view.round(), view.session().getDifficulty()).orElse(null);
             if (roundDef != null && !roundDef.waves().isEmpty()) {
                 final long wave1AtMs = roundDef.waves().get(0).atSeconds() * 1_000L;
-                if (wave1AtMs > 0L && (now - roundStartedAtMillis) >= wave1AtMs - 3_500L) {
+                if (wave1AtMs > 0L && (now - roundStartedAtMillis) >= wave1AtMs - 4_000L) {
                     return false;
                 }
             }
@@ -2027,7 +2029,6 @@ public final class CompanionBrain {
         final boolean coasterOpen = isDoorOpen(view, DOOR_ROLLER_COASTER);
 
         CompanionHandle existingHealer = null;
-        CompanionHandle firstZeroDesireCandidate = null;
         CompanionHandle lowestUngraduatedR25 = null;
         double lowestUngraduatedWeaponScore = Double.POSITIVE_INFINITY;
         boolean anyNeedsZapperFund = false;
@@ -2075,10 +2076,6 @@ public final class CompanionBrain {
             // add a small tie-breaker if the bot already bought QUICK_FIRE so we avoid wasting gold replacing perks.
             final double weaponScore = CompanionWeaponInventory.weaponOnlyPowerScore(actions, bot, gp)
                     + (gp.hasPerk(PerkType.QUICK_FIRE) ? 35.0 : 0.0);
-            if (allowHealerRole && !h.isSupportHealer() && h.chestDesire() <= 0 && !hasZapper && !weaponGrad
-                    && firstZeroDesireCandidate == null) {
-                firstZeroDesireCandidate = h;
-            }
             if (allowHealerRole && !h.isSupportHealer() && round >= 25 && !coreGrad && !weaponGrad
                     && weaponScore < lowestUngraduatedWeaponScore) {
                 lowestUngraduatedWeaponScore = weaponScore;
@@ -2087,17 +2084,12 @@ public final class CompanionBrain {
         }
 
         // Enforce AT MOST ONE Support Healer per game (and NEVER when only 1 AI companion exists):
-        // 1) First bot whose chestDesire hits 0 without Zapper takes the unique Healer slot.
-        // 2) Otherwise at R25+, the weakest-weapon ungraduated bot takes the unique Healer slot.
-        if (allowHealerRole && existingHealer == null) {
-            final CompanionHandle chosenHealer = firstZeroDesireCandidate != null
-                    ? firstZeroDesireCandidate : lowestUngraduatedR25;
-            if (chosenHealer != null) {
-                chosenHealer.setSupportHealer(true);
-                final GamePlayer gp = view.player(chosenHealer.uuid());
-                if (gp != null && gp.getSkill() != SkillType.HEAL && chosenHealer.chestDesire() < 35) {
-                    chosenHealer.adjustChestDesire(35 - chosenHealer.chestDesire());
-                }
+        // Elected strictly at R25+ from the weakest-weapon ungraduated bot (never triggered early by low chestDesire).
+        if (allowHealerRole && existingHealer == null && lowestUngraduatedR25 != null) {
+            lowestUngraduatedR25.setSupportHealer(true);
+            final GamePlayer gp = view.player(lowestUngraduatedR25.uuid());
+            if (gp != null && gp.getSkill() != SkillType.HEAL && lowestUngraduatedR25.chestDesire() < 35) {
+                lowestUngraduatedR25.adjustChestDesire(35 - lowestUngraduatedR25.chestDesire());
             }
         }
 
@@ -4284,7 +4276,7 @@ public final class CompanionBrain {
         if (claimLabel == null || claimLabel.isBlank()) {
             return;
         }
-        final String key = chestId + ":" + claimLabel + ":" + (System.currentTimeMillis() / 12_000L);
+        final String key = chestId + ":" + claimLabel + ":" + (System.currentTimeMillis() / 4_000L);
         if (!handle.markChestRevealScored(key)) {
             return;
         }
@@ -4534,8 +4526,8 @@ public final class CompanionBrain {
                 continue;
             }
             final boolean wants = h.has(CompanionAbility.LUCKY_CHEST) && (!h.isSupportHealer()
-                    ? !hasGraduatedLoadout(b, gp)
-                    : (!ownsFamily(b, WeaponFamily.ZAPPER) || gp.getSkill() != SkillType.HEAL));
+                    ? (!hasGraduatedLoadout(b, gp) || !CompanionWeaponInventory.hasGraduatedWeapons(actions, b))
+                    : (!CompanionWeaponInventory.hasGraduatedWeapons(actions, b) || gp.getSkill() != SkillType.HEAL));
             alive.add(new BotEcon(b.getUniqueId(), b, h, gp.getGold(), wants));
         }
         if (alive.isEmpty()) {
