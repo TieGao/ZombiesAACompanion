@@ -60,6 +60,11 @@ final class CompanionThreatRules {
     static final double GIANT_SAFE_ANCHOR_X = -4.5;
     static final double GIANT_SAFE_ANCHOR_Y = 71.0;
     static final double GIANT_SAFE_ANCHOR_Z = 24.5;
+    private static volatile boolean speedrunModeEnabled = false;
+
+    static void setSpeedrunModeEnabled(final boolean enabled) {
+        speedrunModeEnabled = enabled;
+    }
 
     private CompanionThreatRules() {
     }
@@ -391,6 +396,10 @@ final class CompanionThreatRules {
             return false;
         }
         final int apiSize = cubeApiSize(mob);
+        if (speedrunModeEnabled) {
+            // Speedrun mode: shoot Blobs once they reach ~size 3 (NBT Size 3 / API size 4) to save time!
+            return apiSize < 4;
+        }
         if (mob.getType() == EntityType.MAGMA_CUBE || mob instanceof MagmaCube) {
             return apiSize < 10;
         }

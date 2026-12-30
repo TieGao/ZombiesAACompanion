@@ -23,6 +23,7 @@ companion:
   count-toward-difficulty: true
   allow-solo-normal: false
   show-tier-prefix: true
+  speedrun-mode: false
   slots:
     - enabled: true
       name: Alpha

@@ -68,6 +68,11 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
         this.container = container;
         this.settings = settings;
         this.brain = new CompanionBrain(api.actions(), navigator);
+        this.brain.setSpeedrunMode(settings.speedrunMode());
+    }
+
+    public void syncSpeedrunMode() {
+        brain.setSpeedrunMode(settings.speedrunMode());
     }
 
     public void setMenu(final CompanionMenu menu) {
@@ -101,6 +106,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
     public void reloadSettings() {
         plugin.reloadConfig();
         settings = CompanionSettings.fromConfig(plugin.getConfig());
+        brain.setSpeedrunMode(settings.speedrunMode());
         for (final CompanionHandle handle : active.values()) {
             final CompanionSlotSettings slot = settings.slot(handle.slot());
             if (slot != null) {
@@ -958,6 +964,16 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
                 reply(sender,
                         enabled ? "AI stage progress announcements: ON." : "AI stage progress announcements: OFF.",
                         enabled ? "AI 阶段进度播报：已开启。" : "AI 阶段进度播报：已关闭。");
+            }
+            case "speedrun" -> {
+                settings.setSpeedrunMode(!settings.speedrunMode());
+                syncSpeedrunMode();
+                final boolean sr = settings.speedrunMode();
+                reply(sender,
+                        sr ? "AI Speedrun mode: ON (no yielding/healer, 5s last-wave full-map vision)."
+                                : "AI Speedrun mode: OFF.",
+                        sr ? "AI 速通模式：已开启（不让利/不推选奶妈/开局不放水/最后一波5s全图视野）。"
+                                : "AI 速通模式：已关闭。");
             }
             case "gui" -> {
                 if (debugGui == null) {

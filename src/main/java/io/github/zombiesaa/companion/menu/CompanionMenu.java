@@ -51,6 +51,7 @@ public final class CompanionMenu implements CompanionMenuProvider, Listener {
 
     // Overview slots (27)
     private static final int OVERVIEW_INFO_SLOT = 4;
+    private static final int SPEEDRUN_TOGGLE_SLOT = 7;
     private static final int PREFIX_TOGGLE_SLOT = 8;
     private static final int[] CARD_SLOTS = {11, 13, 15};
     private static final int PRESET_ALL_ON_SLOT = 21;
@@ -178,6 +179,22 @@ public final class CompanionMenu implements CompanionMenuProvider, Listener {
         inv.setItem(OVERVIEW_INFO_SLOT, item(available ? Material.NETHER_STAR : Material.BARRIER,
                 zh ? "AI 陪玩总览" : "AI Companion Overview",
                 available ? NamedTextColor.GOLD : NamedTextColor.RED, infoLore));
+
+        final boolean speedrun = manager.settings().speedrunMode();
+        final ItemStack speedrunBtn = item(speedrun ? Material.LIME_DYE : Material.CLOCK,
+                zh ? "速通模式 (Speedrun) · " + (speedrun ? "✔ 开启" : "✘ 关闭")
+                        : "Speedrun Mode · " + (speedrun ? "✔ ON" : "✘ OFF"),
+                speedrun ? NamedTextColor.GREEN : NamedTextColor.GOLD,
+                List.of(
+                        line(zh ? "开启后宗师不让利、不推选奶妈位、开局不放水。"
+                                : "Grandmasters never yield, never elect Healer, full DPS from R1.", NamedTextColor.GRAY),
+                        line(zh ? "最后一波 5s 找不到残怪时直接获得全图视野清怪。"
+                                : "Grants full-map straggler vision after 5s unseen on the last wave.", NamedTextColor.GRAY),
+                        line(zh ? "左键切换开/关（即时生效）" : "Click to toggle (instant)", NamedTextColor.YELLOW)));
+        if (speedrun) {
+            addGlint(speedrunBtn);
+        }
+        inv.setItem(SPEEDRUN_TOGGLE_SLOT, speedrunBtn);
 
         final boolean showPrefix = manager.settings().showTierPrefix();
         final ItemStack prefixBtn = item(showPrefix ? Material.LIME_DYE : Material.NAME_TAG,
@@ -392,6 +409,13 @@ public final class CompanionMenu implements CompanionMenuProvider, Listener {
                 state.page = slotNumber;
                 player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 0.5f, 1.2f);
                 openPage(player, state);
+                return;
+            }
+            if (slot == SPEEDRUN_TOGGLE_SLOT) {
+                manager.settings().setSpeedrunMode(!manager.settings().speedrunMode());
+                manager.syncSpeedrunMode();
+                player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 0.55f, 1.35f);
+                render(player, state);
                 return;
             }
             if (slot == PREFIX_TOGGLE_SLOT) {

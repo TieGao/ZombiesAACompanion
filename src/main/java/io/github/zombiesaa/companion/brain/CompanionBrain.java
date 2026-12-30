@@ -311,6 +311,7 @@ public final class CompanionBrain {
     private long allRemainingSpawnedSinceMillis;
     private boolean sawLiveZombieInTrackedRound;
     private boolean stageAnnounceEnabled = false;
+    private boolean speedrunMode = false;
 
     public CompanionBrain(final CompanionActions actions, final CompanionNavigator navigator) {
         this.actions = actions;
@@ -324,6 +325,23 @@ public final class CompanionBrain {
     public boolean toggleStageAnnounce() {
         stageAnnounceEnabled = !stageAnnounceEnabled;
         return stageAnnounceEnabled;
+    }
+
+    public boolean isSpeedrunMode() {
+        return speedrunMode;
+    }
+
+    public void setSpeedrunMode(final boolean speedrunMode) {
+        this.speedrunMode = speedrunMode;
+        CompanionThreatRules.setSpeedrunModeEnabled(speedrunMode);
+    }
+
+    private static boolean isVanillaMode(final GameView view) {
+        if (view == null || view.session() == null) {
+            return false;
+        }
+        final var opts = view.session().getGameplayOptions();
+        return opts != null && !opts.ultimatePerk() && !opts.enhancedCritDamage();
     }
 
     /**
@@ -691,10 +709,10 @@ public final class CompanionBrain {
         updateMaxAmmoBoothRunner(view, handles, now);
         observeWindowBreakSounds(view, now);
 
-        // Round >= 4 Door-Fund Yielding (Grandmaster WR tactic):
+        // Round >= 4 Door-Fund Yielding (Grandmaster WR tactic; disabled in Speedrun Mode!):
         // If Roller Coaster is still closed and NO live EXTREME companion has reached 1,500G yet,
         // funnel zombie kills/hits to the richest live EXTREME companion so we never miss R5-R7 Spree!
-        if (view.round() < 4 || isDoorOpen(view, DOOR_ROLLER_COASTER)) {
+        if (speedrunMode || view.round() < 4 || isDoorOpen(view, DOOR_ROLLER_COASTER)) {
             doorFundCarrierUuid = null;
             doorFundCarrierName = null;
             return;
@@ -1223,6 +1241,7 @@ public final class CompanionBrain {
         // regardless of where the bot currently is (e.g. walking to Ferris Wheel to upgrade weapons or
         // already inside Ferris Wheel / Bumper Cars), immediately abort shopping/upgrading, sprint-jump
         // back to the Roller Coaster safe refuge, and cool down venturing out for ~30s while Blobs grow!
+        final long ecoShelterDurationMillis = speedrunMode ? 10_000L : 30_000L;
         final boolean ecoGrowShelterActive = knowsArenaSpots
                 && coasterOpenNow
                 && !boothRound && !worldEnderRound
@@ -1230,7 +1249,7 @@ public final class CompanionBrain {
                 && !isMegaBlobRound(round)
                 && !isPreRoundRest(view)
                 && roundStartedAtMillis > 0L
-                && (now - roundStartedAtMillis) < 30_000L
+                && (now - roundStartedAtMillis) < ecoShelterDurationMillis
                 && !stuckStragglerHunt;
         if (ecoGrowShelterActive) {
             final boolean giantLiveOrWarn = hasAnyLiveGiant(view) || giantWarningNow;
@@ -1281,9 +1300,13 @@ public final class CompanionBrain {
         }
 
         // 3. Shopping Spree high-priority rush (STRICTLY pre-R40! Never rush Lucky Chest in R40+ late game!)
-        // Roll whenever missing core loadout OR missing a 2nd chest DPS weapon (Rainbow / Gold Digger / DBSG)!
+        // Roll whenever missing core loadout OR missing a 2nd chest DPS weapon (Rainbow / Gold Digger / DBSG),
+        // or in Vanilla mode whenever missing any part of the 4-piece graduation loadout!
+        final boolean vanillaSpree = isVanillaMode(view);
         final boolean spreeUsefulForRole = !handle.isSupportHealer()
-                ? (!hasGraduatedLoadout(bot, gp) || !CompanionWeaponInventory.hasGraduatedWeapons(actions, bot))
+                ? (!hasGraduatedLoadout(bot, gp)
+                || !CompanionWeaponInventory.hasGraduatedWeapons(actions, bot)
+                || (vanillaSpree && !CompanionWeaponInventory.hasFullFourPieceGraduation(actions, bot, gp)))
                 : (!CompanionWeaponInventory.hasGraduatedWeapons(actions, bot) || gp.getSkill() != SkillType.HEAL);
         if (round < 40 && shoppingSpree && handle.has(CompanionAbility.LUCKY_CHEST) && spreeUsefulForRole) {
             if (tryShoppingSpreeRush(handle, bot, gp, view, now, visibleTarget, holdFire)) {
@@ -1706,10 +1729,18 @@ public final class CompanionBrain {
                 ? 0L : (now - handle.lastSawTargetAtMillis());
         if (view.remainingZombies() > 0 && !holdFire) {
             final boolean carrierHunt = isDoorFundCarrier && unseenMillis >= 1_500L;
-            if (carrierHunt || (view.remainingZombies() <= 6 && unseenMillis >= 4_000L)) {
+            final boolean lastWaveActive = allRemainingSpawnedSinceMillis > 0L
+                    || isLastWaveSafeCleanup(view, now)
+                    || view.remainingZombies() <= 6;
+            final boolean speedrunFullMapHunt = speedrunMode
+                    && handle.tier() == CompanionTier.EXTREME
+                    && lastWaveActive
+                    && unseenMillis >= 5_000L;
+            if (speedrunFullMapHunt || carrierHunt || (view.remainingZombies() <= 6 && unseenMillis >= 4_000L)) {
                 if (followCommittedOrPickHunt(handle, bot, view, now, instaKill, true,
                         movementSpeed(handle.tier()), 3)) {
-                    handle.setLastAction(carrierHunt ? "hunt gold for door" : "search straggler");
+                    handle.setLastAction(speedrunFullMapHunt ? "speedrun full-map hunt"
+                            : (carrierHunt ? "hunt gold for door" : "search straggler"));
                     return;
                 }
             } else {
@@ -2613,14 +2644,15 @@ public final class CompanionBrain {
 
         // Only EXTREME (Grandmaster) and HIGH (Elite) bots recognize the Support Healer role,
         // and ONLY when at least 2 EXTREME/HIGH bots are in the squad!
-        // A lone Grandmaster/Elite paired with MID/LOW bots ALWAYS stays DPS!
+        // Disabled in Speedrun Mode AND in Vanilla mode (no Ultimate perk -> everyone buys Fast Revive!).
+        final boolean vanillaMode = isVanillaMode(view);
         int highTierBotCount = 0;
         for (final CompanionHandle h : handles) {
             if (h.tier() == CompanionTier.EXTREME || h.tier() == CompanionTier.HIGH) {
                 highTierBotCount++;
             }
         }
-        final boolean allowHealerRole = highTierBotCount >= 2;
+        final boolean allowHealerRole = !speedrunMode && !vanillaMode && highTierBotCount >= 2;
 
         for (final CompanionHandle h : handles) {
             h.setEconomyYielding(false);
@@ -2680,10 +2712,10 @@ public final class CompanionBrain {
             }
         }
 
-        // Economy yielding (STRICTLY pre-R25 only, EXTREME tier only!):
+        // Economy yielding (STRICTLY pre-R25 only, EXTREME tier only, disabled in Speedrun Mode!):
         // Never starve teammates during R25-R39 when everyone must fund Ultimate Machine, Perks, & Diamond Armor!
         // Only bots that ALREADY own Zapper yield non-emergency kills when a teammate still lacks Zapper and < 1,500G.
-        if (round < 25 && coasterOpen && liveCount >= 2 && anyNeedsZapperFund) {
+        if (!speedrunMode && round < 25 && coasterOpen && liveCount >= 2 && anyNeedsZapperFund) {
             for (final CompanionHandle h : handles) {
                 if (h.tier() != CompanionTier.EXTREME) {
                     continue;
@@ -3860,11 +3892,14 @@ public final class CompanionBrain {
         // - Once Zapper IS owned: only do normal-price chest rolls BEFORE Ferris Wheel is open
         //   (and before R18); NEVER let endless chest rolling hard-block Ultimate Zapper (Stage 5),
         //   Quick Fire / Extra Health (Stage 7), Secondary Weapon Ultimate (Stage 8), or Diamond Armor!
+        final boolean vanillaMode = isVanillaMode(view);
         final boolean hasZapperNow = ownsFamily(bot, WeaponFamily.ZAPPER);
         final boolean earlyChestWindow = !ferrisOpen && round < 18;
         final boolean wantOptionalEarlyChest = handle.isSupportHealer()
                 ? (round < 25 && gp.getSkill() != SkillType.HEAL)
-                : (earlyChestWindow && !hasGraduatedLoadout(bot, gp));
+                : (earlyChestWindow && (vanillaMode
+                ? !CompanionWeaponInventory.hasFullFourPieceGraduation(actions, bot, gp)
+                : !hasGraduatedLoadout(bot, gp)));
         final boolean needChestRoll = round < 40 && (!hasZapperNow || wantOptionalEarlyChest);
         if (handle.has(CompanionAbility.LUCKY_CHEST) && needChestRoll) {
             // Do not fight with urgent main-gun ammo refill! Finish refilling before rolling again.
@@ -3880,7 +3915,7 @@ public final class CompanionBrain {
                 final Location stand = luckyChestStandLocation(bot.getWorld(), chest);
                 if (chestState.state() == ChestVisualState.IDLE
                         && !isDestinationBlockedByBlob(stand, view)
-                        && (!hasZapperNow || handle.wantsChestRollThisRound(round))
+                        && (vanillaMode || !hasZapperNow || handle.wantsChestRollThisRound(round))
                         && tryReserveChestApproach(chest.id(), bot,
                         bot.getLocation().distanceSquared(stand), now)) {
                     if (threat != null && handle.has(CompanionAbility.SHOOT)) {
@@ -3999,15 +4034,17 @@ public final class CompanionBrain {
                 }
                 return false;
             }
-        } else if (!hasQuickFire || extraHealthTier < 4) {
+        } else if (!hasQuickFire || (vanillaMode && !hasQuickRevive) || extraHealthTier < 4) {
             final boolean hasFreePerkSlot = gp.getPerks().size() < GamePlayer.MAX_PERKS;
             final PerkType unwantedDpsPerk = gp.hasPerk(PerkType.SPEED) ? PerkType.SPEED
                     : (gp.hasPerk(PerkType.FROZEN_BULLETS) ? PerkType.FROZEN_BULLETS : null);
-            final PerkType wantedPerk = !hasQuickFire ? PerkType.QUICK_FIRE : PerkType.EXTRA_HEALTH;
+            final PerkType wantedPerk = !hasQuickFire ? PerkType.QUICK_FIRE
+                    : ((vanillaMode && !hasQuickRevive) ? PerkType.QUICK_REVIVE : PerkType.EXTRA_HEALTH);
             final PerkType replacePerk = (hasFreePerkSlot
                     || (wantedPerk == PerkType.EXTRA_HEALTH && extraHealthTier > 0)) ? null : unwantedDpsPerk;
-            final long perkCost = !hasQuickFire ? PerkType.QUICK_FIRE.getBaseCost()
-                    : extraHealthNextCost(extraHealthTier);
+            final long perkCost = wantedPerk == PerkType.QUICK_FIRE ? PerkType.QUICK_FIRE.getBaseCost()
+                    : (wantedPerk == PerkType.QUICK_REVIVE ? PerkType.QUICK_REVIVE.getBaseCost()
+                    : extraHealthNextCost(extraHealthTier));
             if (gold >= perkCost && (hasFreePerkSlot || (wantedPerk == PerkType.EXTRA_HEALTH && extraHealthTier > 0)
                     || replacePerk != null)) {
                 final ComponentDefinition vending = findComponent(view,
@@ -4017,7 +4054,9 @@ public final class CompanionBrain {
                         aimAndShoot(handle, bot, gp, view, threat, now);
                     }
                     announceStage(handle, bot, gp, view, now,
-                            !hasQuickFire ? "碰碰车：购买快速射击" : "碰碰车：升级额外生命 (" + (extraHealthTier + 1) + "/4)");
+                            wantedPerk == PerkType.QUICK_FIRE ? "碰碰车：购买快速射击"
+                                    : (wantedPerk == PerkType.QUICK_REVIVE ? "碰碰车：购买快速复活"
+                                    : "碰碰车：升级额外生命 (" + (extraHealthTier + 1) + "/4)"));
                     return approachAndBuyPerk(handle, bot, gp, view, vending, wantedPerk, replacePerk, now);
                 }
             }
@@ -4026,13 +4065,15 @@ public final class CompanionBrain {
 
         // Stage 7.5: Pre-R40 DPS Weapon Core Back-Fill!
         // Guarantee EVERY AI enters R40 with Zapper + at least one strong chest secondary
-        // (Rainbow Rifle > Gold Digger > Double Barrel Shotgun) instead of stuck on Pistol/Shotgun!
-        // Uses probabilistic chestDesire (recovers +10/round, down to -5) and forces completion at R28+.
+        // (Rainbow Rifle > Gold Digger > Double Barrel Shotgun).
+        // In Vanilla mode: chestDesire is bypassed and bots roll freely to assemble the full
+        // 4-piece graduation loadout (Zapper + Rainbow Rifle + Gold Digger + Lightning Rod)!
         final boolean hasGradWeaponsNow = CompanionWeaponInventory.hasGraduatedWeapons(actions, bot);
         final boolean hasTopSecondary = ownsFamily(bot, WeaponFamily.RAINBOW_RIFLE)
                 || ownsFamily(bot, WeaponFamily.GOLD_DIGGER);
+        final boolean hasFull4Piece = CompanionWeaponInventory.hasFullFourPieceGraduation(actions, bot, gp);
         if (round < 40 && handle.has(CompanionAbility.LUCKY_CHEST) && gold >= 1_000L) {
-            final boolean needBackfillWeapon = !hasGradWeaponsNow;
+            final boolean needBackfillWeapon = !hasGradWeaponsNow || (vanillaMode && !hasFull4Piece);
             final boolean wantUpgradeDbsgToTop = hasGradWeaponsNow && !hasTopSecondary
                     && round < 36 && gold >= 2_500L && handle.chestDesire() >= 40;
             if (needBackfillWeapon || wantUpgradeDbsgToTop) {
@@ -4041,7 +4082,7 @@ public final class CompanionBrain {
                 if (chest != null) {
                     final ChestState chestState = inspectLuckyChest(bot.getWorld(), view, chest, now);
                     final Location stand = luckyChestStandLocation(bot.getWorld(), chest);
-                    final boolean forcedPreR40 = needBackfillWeapon && round >= 28;
+                    final boolean forcedPreR40 = vanillaMode || (needBackfillWeapon && round >= 28);
                     if (chestState.state() == ChestVisualState.IDLE
                             && !isDestinationBlockedByBlob(stand, view)
                             && (forcedPreR40 || handle.wantsChestRollThisRound(round))
@@ -4051,7 +4092,8 @@ public final class CompanionBrain {
                             aimAndShoot(handle, bot, gp, view, threat, now);
                         }
                         announceStage(handle, bot, gp, view, now,
-                                !hasGradWeaponsNow ? "补抽成型副武器 (彩虹/矿枪/双管)" : "补抽彩虹步枪/黄金矿枪");
+                                vanillaMode ? "补抽毕业四件套 (电击枪/彩虹/矿枪/电击棒)"
+                                        : (!hasGradWeaponsNow ? "补抽成型副武器 (彩虹/矿枪/双管)" : "补抽彩虹步枪/黄金矿枪"));
                         if (bot.getLocation().distance(stand) > 2.8) {
                             navigator.moveToward(bot, stand, 0.8, movementSpeed(handle.tier()), 0);
                             handle.setLastAction("backfill lucky chest");
@@ -4567,6 +4609,11 @@ public final class CompanionBrain {
                 || handle.tier() == CompanionTier.HIGH;
         final boolean protectBlobs = respectsBlobFarming(handle, view.round());
         final long now = System.currentTimeMillis();
+        final boolean speedrunLastWaveVision = speedrunMode
+                && handle.tier() == CompanionTier.EXTREME
+                && (allRemainingSpawnedSinceMillis > 0L || view.remainingZombies() <= 6)
+                && handle.lastSawTargetAtMillis() > 0L
+                && (now - handle.lastSawTargetAtMillis()) >= 5_000L;
         final List<LivingEntity> candidates = view.liveZombies().stream()
                 .filter(e -> e != null && e.isValid() && !e.isDead()
                         && e.getWorld().equals(bot.getWorld()))
@@ -4574,7 +4621,7 @@ public final class CompanionBrain {
                 .filter(e -> bot.hasLineOfSight(e)
                         || (isHighOrExtreme && isCubeBlob(e)
                         && CompanionShotSimulator.findBestAimPoint(bot, e, 32.0, 0.35, false) != null))
-                .filter(e -> isWithinPerception(bot, lookDir, halfFovCos, e, now))
+                .filter(e -> speedrunLastWaveVision || isWithinPerception(bot, lookDir, halfFovCos, e, now))
                 .filter(e -> !protectBlobs || !shouldHoldFireForBlob(e, bot, view, instaKill))
                 .filter(e -> !protectBlobs || !isShotBlockedByProtectedBlob(bot,
                         e.getLocation().add(0.0, e.getHeight() * 0.55, 0.0), e, view, instaKill, 1.2))
@@ -8069,10 +8116,8 @@ public final class CompanionBrain {
     }
 
     private String pickSpecialRoundCallout(final GameView view, final int round) {
-        final ThreadLocalRandom rng = ThreadLocalRandom.current();
         if (isWorldEnderRound(view, round)) {
-            final String[] lines = {"world ender, focus head", "we round, full dps", "we, aim head"};
-            return lines[rng.nextInt(lines.length)];
+            return "we";
         }
         final boolean isGrowEco = round == 18 || round == 23 || round == 26
                 || round == 29 || round == 31 || round == 33 || round == 34
@@ -8085,45 +8130,17 @@ public final class CompanionBrain {
                 || (round >= 61 && round <= 100
                 && (round % 10 == 4 || round % 10 == 8 || round % 10 == 9 || round % 10 == 0));
 
-        if (isMegaBlob) {
-            final String[] lines = {"mega blob eco, no rod", "mega blob, farm gold"};
-            return lines[rng.nextInt(lines.length)];
-        }
-        if (isMegaMagma) {
-            final String[] lines = {"mega magma eco, no rod", "mega magma, farm gold"};
-            return lines[rng.nextInt(lines.length)];
+        if (isMegaBlob || isMegaMagma) {
+            return "eco";
         }
         if (isGrowEco && isO1) {
-            // Round 47 is both a Grow Eco round and an o1 round
-            final String[] lines = {"eco + o1, let blobs grow", "r47 eco & o1"};
-            return lines[rng.nextInt(lines.length)];
+            return "eco o1";
         }
         if (isGrowEco) {
-            final String[] lines = round >= 40
-                    ? new String[]{"eco, hold fire on small blobs", "eco round, let blobs grow", "eco + booth"}
-                    : new String[]{"eco", "eco round, let blobs grow", "grow blobs, no rod", "eco, don't shoot small blobs"};
-            return lines[rng.nextInt(lines.length)];
+            return "eco";
         }
         if (isO1) {
-            if (round == 40) {
-                return "first o1 + 4 giants, booth";
-            }
-            if (round == 54) {
-                return "2 o1s + rainbow giant";
-            }
-            if (round == 59) {
-                final String[] lines = {"13 o1s, hold booth", "pure o1 round, block"};
-                return lines[rng.nextInt(lines.length)];
-            }
-            if (round == 60) {
-                return "10 o1s + mini blasters, booth";
-            }
-            if (isDaBombRound(round)) {
-                final String[] lines = {"o1 + da bomb, mid booth", "o1 + bomb round"};
-                return lines[rng.nextInt(lines.length)];
-            }
-            final String[] lines = {"o1", "o1 round, watch axe", "o1 incoming, block"};
-            return lines[rng.nextInt(lines.length)];
+            return "o1";
         }
         return null;
     }
