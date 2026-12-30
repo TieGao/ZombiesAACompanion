@@ -1546,7 +1546,7 @@ public final class CompanionBrain {
                 final WindowDefinition postWin = ownWindowBroken ? findWindowById(view, post.windowId) : null;
                 if (postWin != null
                         && !hasThreatNear(view, blockCenter(bot, postWin.trigger()), 7.5)
-                        && !hasAvoidedInstaNear(bot.getWorld(), blockCenter(bot, postWin.trigger()), 2.4, view, round, now)) {
+                        && !hasAvoidedPowerUpNear(bot.getWorld(), blockCenter(bot, postWin.trigger()), 2.4, view, round, now)) {
                     final Location winTarget = blockCenter(bot, postWin.trigger());
                     final double distToWin = Math.hypot(
                             botLoc.getX() - winTarget.getX(), botLoc.getZ() - winTarget.getZ());
@@ -1768,7 +1768,9 @@ public final class CompanionBrain {
                 && (view.liveZombies().size() <= 3 || idleUnseenMs >= 1_500L);
         final WindowDefinition idleWindow = trulyIdleForRepair
                 ? selectBrokenWindow(handle, bot, view, now) : null;
-        if (idleWindow != null) {
+        if (idleWindow != null
+                && !((handle.tier() == CompanionTier.EXTREME || handle.tier() == CompanionTier.HIGH)
+                && hasAvoidedPowerUpNear(bot.getWorld(), blockCenter(bot, idleWindow.trigger()), 2.4, view, round, now))) {
             final Location target = blockCenter(bot, idleWindow.trigger());
             final Location botLoc = bot.getLocation();
             final double horizDist = Math.hypot(botLoc.getX() - target.getX(), botLoc.getZ() - target.getZ());
@@ -8278,20 +8280,28 @@ public final class CompanionBrain {
         return round == 2 || round == 3;
     }
 
-    private boolean hasAvoidedInstaNear(final org.bukkit.World world, final Location center,
-                                        final double radius, final GameView view,
-                                        final int round, final long now) {
-        if (world == null || center == null || round > 24) {
+    private boolean hasAvoidedPowerUpNear(final org.bukkit.World world, final Location center,
+                                          final double radius, final GameView view,
+                                          final int round, final long now) {
+        if (world == null || center == null) {
             return false;
         }
-        if ((round == 21 || round == 24) && isLastWaveReadyForInsta(view, round, now)) {
-            return false;
-        }
+        final boolean avoidInsta = round <= 24
+                && !((round == 21 || round == 24) && isLastWaveReadyForInsta(view, round, now));
+        final boolean doubleGoldActive = view != null && view.session() != null
+                && view.session().isPowerUpActive(PowerUpType.DOUBLE_GOLD, now);
         final double rSq = radius * radius;
         for (final Item item : world.getEntitiesByClass(Item.class)) {
-            if (item.isValid() && !item.isDead()
-                    && actions.isPowerUpItem(item) && isInstaKillDrop(item)
-                    && item.getLocation().distanceSquared(center) <= rSq) {
+            if (!item.isValid() || item.isDead() || !actions.isPowerUpItem(item)
+                    || item.getLocation().distanceSquared(center) > rSq) {
+                continue;
+            }
+            if (avoidInsta && isInstaKillDrop(item)) {
+                return true;
+            }
+            if (!doubleGoldActive
+                    && item.getItemStack().getType() == Material.GOLD_BLOCK
+                    && item.getTicksLived() < 460) {
                 return true;
             }
         }
