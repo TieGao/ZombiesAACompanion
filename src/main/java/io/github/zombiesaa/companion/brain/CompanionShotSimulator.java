@@ -153,10 +153,16 @@ final class CompanionShotSimulator {
 
         final double[] ratios;
         final double[] laterals;
+        final boolean isSquid = target.getType() == EntityType.SQUID;
         if (target.getType() == EntityType.GIANT) {
             // Fallback multi-height scan if no upward-crit angle is clear
             ratios = new double[]{0.30, 0.24, 0.38, 0.18, 0.46, 0.56, 0.66, 0.76, 0.12};
             laterals = new double[]{0.0, 0.55, -0.55, 1.10, -1.10};
+        } else if (isSquid) {
+            // Chagluglu squid rides a baby zombie carrier: probe directly against its live
+            // BoundingBox (center-first) so aim always matches its exact passenger height!
+            ratios = new double[]{0.52, 0.68, 0.36, 0.82, 0.20};
+            laterals = new double[]{0.0};
         } else if (preferHeadshot) {
             ratios = new double[]{0.84, 0.70, 0.55, 0.38, 0.22};
             laterals = new double[]{0.0};
@@ -170,11 +176,16 @@ final class CompanionShotSimulator {
                 ? new Vector(-toMob.getZ(), 0.0, toMob.getX()).normalize()
                 : new Vector(1.0, 0.0, 0.0);
 
+        final double anchorX = isSquid ? box.getCenterX() : base.getX();
+        final double anchorMinY = isSquid ? box.getMinY() : base.getY();
+        final double anchorHeight = isSquid ? Math.max(0.4, box.getHeight()) : height;
+        final double anchorZ = isSquid ? box.getCenterZ() : base.getZ();
+
         for (final double ratio : ratios) {
-            final double aimY = base.getY() + height * ratio;
+            final double aimY = anchorMinY + anchorHeight * ratio;
             for (final double lat : laterals) {
                 final Location aim = new Location(base.getWorld(),
-                        base.getX() + side.getX() * lat, aimY, base.getZ() + side.getZ() * lat);
+                        anchorX + side.getX() * lat, aimY, anchorZ + side.getZ() * lat);
                 final Vector diff = aim.toVector().subtract(eye.toVector());
                 final double dist = diff.length();
                 if (dist > range) {
