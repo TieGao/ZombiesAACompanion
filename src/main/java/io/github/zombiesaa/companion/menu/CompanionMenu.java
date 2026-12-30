@@ -665,7 +665,23 @@ public final class CompanionMenu implements CompanionMenuProvider, Listener {
     }
 
     private static ItemStack filler(final Material material) {
-        return item(material, " ", NamedTextColor.GRAY, List.of());
+        final ItemStack stack = new ItemStack(material);
+        hideTooltip(stack);
+        return stack;
+    }
+
+    /** Sets {@code minecraft:tooltip_display{hide_tooltip:true}} so empty filler slots show no hover box. */
+    static void hideTooltip(final ItemStack stack) {
+        if (stack == null) {
+            return;
+        }
+        try {
+            stack.setData(io.papermc.paper.datacomponent.DataComponentTypes.TOOLTIP_DISPLAY,
+                    io.papermc.paper.datacomponent.item.TooltipDisplay.tooltipDisplay()
+                            .hideTooltip(true)
+                            .build());
+        } catch (final Throwable ignored) {
+        }
     }
 
     private static Component line(final String text, final NamedTextColor color) {
