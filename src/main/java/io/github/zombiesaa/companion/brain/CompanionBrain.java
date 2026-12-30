@@ -400,13 +400,15 @@ public final class CompanionBrain {
             }
         }
 
-        // Feed thrown Coffee TNT bombs, live avoided Insta-Kill drops, and (on Insta rounds)
-        // Park Entrance window fallback drop points (window.trigger(), pickup radius = 1.75m ->
-        // keep >= 2.25m standoff!) into DangerZones so Grandmasters never accidentally pick up
-        // an Insta-Kill relocated right under their feet!
+        // Feed thrown Coffee TNT bombs, live avoided Insta-Kill / saved Bonus Gold drops, and
+        // (on Insta rounds or R6-R7 Bonus Gold opening window) Park Entrance window fallback drop
+        // points (window.trigger(), pickup radius = 1.75m -> keep >= 2.25m standoff!) into DangerZones!
         if (view.world() != null) {
             final boolean allowInstaNow = round > 24
                     || ((round == 21 || round == 24) && isLastWaveReadyForInsta(view, round, now));
+            final boolean doubleGoldActive = view.session() != null
+                    && view.session().isPowerUpActive(PowerUpType.DOUBLE_GOLD, now);
+            final boolean bonusGoldPending = view.session() == null || !view.session().hasUsedBonusGold();
             for (final Item item : view.world().getEntitiesByClass(Item.class)) {
                 if (item == null || !item.isValid() || item.isDead()) {
                     continue;
@@ -419,9 +421,19 @@ public final class CompanionBrain {
                     final Location loc = item.getLocation();
                     zones.add(new CompanionPathfinder.DangerZone(
                             loc.getX(), loc.getY(), loc.getZ(), 2.5, 110.0));
+                } else if (!doubleGoldActive && actions.isPowerUpItem(item)
+                        && item.getItemStack().getType() == Material.GOLD_BLOCK
+                        && item.getTicksLived() < 460) {
+                    // Save Bonus Gold for Double Gold: avoid stepping on it until Double Gold or blinking
+                    final Location loc = item.getLocation();
+                    zones.add(new CompanionPathfinder.DangerZone(
+                            loc.getX(), loc.getY(), loc.getZ(), 2.4, 95.0));
                 }
             }
-            if (!allowInstaNow && isPotentialInstaRound(round) && view.map() != null) {
+            final boolean avoidWindowFallbackForBonusGold = bonusGoldPending
+                    && !doubleGoldActive && (round == 6 || round == 7);
+            if (((!allowInstaNow && isPotentialInstaRound(round)) || avoidWindowFallbackForBonusGold)
+                    && view.map() != null) {
                 for (final WindowDefinition win : view.map().windows()) {
                     if (win == null || win.trigger() == null) {
                         continue;
