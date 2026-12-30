@@ -117,6 +117,10 @@ public final class CompanionBrain {
     private static final double ARENA_CENTER_X = 0.0;
     private static final double ARENA_CENTER_Y = 72.0;
     private static final double ARENA_CENTER_Z = 12.0;
+    /** Optimized Park Entrance Ammo Refill stand (-4 71 26): shorter round-trip for RIP 6s rest. */
+    private static final double REFILL_STAND_X = -4.5;
+    private static final double REFILL_STAND_Y = 71.0;
+    private static final double REFILL_STAND_Z = 26.5;
     // Roller Coaster fallback refuge when Blobs flood Park Entrance center (-24, 71, 32 chest)
     // and Giant-blocking awning shelter (-24, 71, 25 light gray carpet)
     private static final double RC_BLOB_REFUGE_X = -24.0;
@@ -1130,17 +1134,29 @@ public final class CompanionBrain {
                 }
                 final boolean shouldBlockBlob = handle.has(CompanionAbility.KNIFE_BLOCK)
                         && now >= handle.blockCooldownUntilMillis()
-                        && (blobEdgeDist <= 1.9 || selfHealthRatio <= 0.72);
+                        && blobEdgeDist <= 1.8;
                 if (shouldBlockBlob && startDirectionalKnifeBlock(handle, bot,
                         closeFarmedBlob.getEyeLocation(), now, 400L)) {
-                    handle.setBlockCooldownUntilMillis(now + 800L);
+                    handle.setBlockCooldownUntilMillis(now + 850L);
                     if (handle.has(CompanionAbility.DODGE)) {
                         navigator.dodge(bot, perceivedNearbyThreats(handle, bot, view, 13.0, now), 8.5,
-                                movementSpeed(handle.tier()) * 0.90, 180L,
+                                movementSpeed(handle.tier()) * 0.72, 220L,
                                 threatClassifier(view, instaKill));
                     }
-                    handle.setLastAction("block & retreat blob");
+                    // Keep facing the Blob (backpedaling S while blocking) — NEVER let dodge spin
+                    // our head away from the Blob while holding Knife-Block!
+                    final Location faceDiff = closeFarmedBlob.getEyeLocation().clone().subtract(bot.getEyeLocation());
+                    if (faceDiff.lengthSquared() > 0.01) {
+                        faceDiff.setDirection(faceDiff.toVector());
+                        snapLookExact(bot, faceDiff.getYaw(), clampPitch(faceDiff.getPitch()), 450L);
+                    }
+                    handle.setLastAction("block & backpedal blob");
                     return;
+                }
+                // Outside immediate hit range (> 1.8m): drop any Knife-Block and sprint cleanly away!
+                if (now < handle.blockUntilMillis() || bot.isHandRaised() || bot.isBlocking()) {
+                    handle.setBlockUntilMillis(0L);
+                    actions.clearActiveItem(bot);
                 }
                 if (handle.has(CompanionAbility.DODGE)
                         && navigator.dodge(bot, perceivedNearbyThreats(handle, bot, view, 13.0, now), 8.5,
@@ -2367,7 +2383,7 @@ public final class CompanionBrain {
                 || !needsAnyLateRefill(bot, gp)) {
             return false;
         }
-        final Location refillStand = new Location(bot.getWorld(), -6.5, 71.0, 27.5);
+        final Location refillStand = new Location(bot.getWorld(), REFILL_STAND_X, REFILL_STAND_Y, REFILL_STAND_Z);
         // Pre-round Wave-0 refill safety cutoff: if Wave 1 is < 2.5s away and we aren't already
         // at the refill station, abort refill and sprint straight into the booth before Wave 1 spawns!
         if (view != null && view.session() != null && !view.session().isRoundClear()
@@ -2376,8 +2392,15 @@ public final class CompanionBrain {
             final RoundDefinition roundDef = view.map()
                     .round(view.round(), view.session().getDifficulty()).orElse(null);
             if (roundDef != null && !roundDef.waves().isEmpty()) {
-                final long wave1AtMs = roundDef.waves().get(0).atSeconds() * 1_000L;
-                if (wave1AtMs > 0L && (now - roundStartedAtMillis) >= wave1AtMs - 2_500L) {
+                final io.github.zombiesaa.core.session.GameplayOption fastGapOpt =
+                        io.github.zombiesaa.core.session.GameplayOption.byId("fast_round_gap");
+                final long leadReduceMs = (view.session().getDifficulty() == io.github.zombiesaa.core.session.GameDifficulty.RIP
+                        && fastGapOpt != null
+                        && view.session().getGameplayOptions().isEnabled(fastGapOpt)
+                        && view.round() != 10
+                        && roundDef.waves().get(0).atSeconds() >= 10) ? 4_000L : 0L;
+                final long wave1AtMs = Math.max(0L, roundDef.waves().get(0).atSeconds() * 1_000L - leadReduceMs);
+                if (wave1AtMs > 0L && (now - roundStartedAtMillis) >= wave1AtMs - 2_200L) {
                     return false;
                 }
             }
@@ -2408,7 +2431,14 @@ public final class CompanionBrain {
             final RoundDefinition roundDef = view.map()
                     .round(view.round(), view.session().getDifficulty()).orElse(null);
             if (roundDef != null && !roundDef.waves().isEmpty()) {
-                final long wave1AtMs = roundDef.waves().get(0).atSeconds() * 1_000L;
+                final io.github.zombiesaa.core.session.GameplayOption fastGapOpt =
+                        io.github.zombiesaa.core.session.GameplayOption.byId("fast_round_gap");
+                final long leadReduceMs = (view.session().getDifficulty() == io.github.zombiesaa.core.session.GameDifficulty.RIP
+                        && fastGapOpt != null
+                        && view.session().getGameplayOptions().isEnabled(fastGapOpt)
+                        && view.round() != 10
+                        && roundDef.waves().get(0).atSeconds() >= 10) ? 4_000L : 0L;
+                final long wave1AtMs = Math.max(0L, roundDef.waves().get(0).atSeconds() * 1_000L - leadReduceMs);
                 if (wave1AtMs > 0L && (now - roundStartedAtMillis) >= wave1AtMs - 4_000L) {
                     return false;
                 }
@@ -2526,7 +2556,7 @@ public final class CompanionBrain {
         if (station == null) {
             station = nearestComponent(bot, view, ComponentType.AMMO_REFILL, null);
         }
-        final Location refillStand = new Location(bot.getWorld(), -6.5, 71.0, 27.5);
+        final Location refillStand = new Location(bot.getWorld(), REFILL_STAND_X, REFILL_STAND_Y, REFILL_STAND_Z);
         if (station == null) {
             return false;
         }
@@ -4395,7 +4425,7 @@ public final class CompanionBrain {
         if (station == null) {
             return false;
         }
-        final Location standPos = new Location(bot.getWorld(), -6.5, 71.0, 27.5);
+        final Location standPos = new Location(bot.getWorld(), REFILL_STAND_X, REFILL_STAND_Y, REFILL_STAND_Z);
         if (isDestinationBlockedByBlob(standPos, view)) {
             return false;
         }
@@ -4501,7 +4531,7 @@ public final class CompanionBrain {
         if (station == null) {
             return false;
         }
-        final Location standPos = new Location(bot.getWorld(), -6.5, 71.0, 27.5);
+        final Location standPos = new Location(bot.getWorld(), REFILL_STAND_X, REFILL_STAND_Y, REFILL_STAND_Z);
         if (isDestinationBlockedByBlob(standPos, view)) {
             return false;
         }
@@ -5093,7 +5123,7 @@ public final class CompanionBrain {
                                         final ComponentDefinition component,
                                         final String action, final long now,
                                         final int requiredHotbarSlot) {
-        if (now < handle.nextShopAtMillis() || isDestinationBlockedByBlob(standPos, view)) {
+        if (isDestinationBlockedByBlob(standPos, view)) {
             return false;
         }
         final double distStand = bot.getLocation().distance(standPos);
@@ -5104,6 +5134,14 @@ public final class CompanionBrain {
             navigator.moveToward(bot, standPos, 0.8, movementSpeed(handle, now), 0,
                     shopJump, CompanionNavigator.NavPriority.OBJECTIVE);
             handle.setLastAction("go " + action);
+            return true;
+        }
+        // Stay right at the machine while waiting for the brief interaction cooldown so multi-level
+        // Ultimate Machine upgrades (Rainbow I->III, Gold Digger I->V) never bounce out of Ferris Wheel!
+        if (now < handle.nextShopAtMillis()) {
+            navigator.brake(bot);
+            faceTarget(bot, blockCenter(bot, component.trigger()));
+            handle.setLastAction("wait " + action);
             return true;
         }
         if (requiredHotbarSlot >= 0) {
@@ -5119,7 +5157,8 @@ public final class CompanionBrain {
         actions.useComponent(bot, component.id());
         ServerPlayerInput.syncEquipment(bot);
         navigator.brake(bot);
-        handle.setNextShopAtMillis(now + 1_100L);
+        final long cooldownMs = component.type() == ComponentType.ULTIMATE_MACHINE ? 450L : 850L;
+        handle.setNextShopAtMillis(now + cooldownMs);
         handle.setLastAction(action);
         return true;
     }
@@ -7891,7 +7930,7 @@ public final class CompanionBrain {
         }
 
         final Location boothRef = new Location(arenaWorld, BOOTH_WALL_X, BOOTH_LEDGE_Y, BOOTH_SAFE_CORNER_Z);
-        final Location refillRef = new Location(arenaWorld, -6.5, 71.0, 27.5);
+        final Location refillRef = new Location(arenaWorld, REFILL_STAND_X, REFILL_STAND_Y, REFILL_STAND_Z);
         final double refillRoundTripCost = boothRef.distance(refillRef) * 2.0;
 
         Item bestDrop = null;
@@ -7989,7 +8028,7 @@ public final class CompanionBrain {
                 && trySkilledCasualEconomy(handle, bot, gp, view, now, visibleTarget, false)) {
             return;
         }
-        final Location refillStand = new Location(bot.getWorld(), -6.5, 71.0, 27.5);
+        final Location refillStand = new Location(bot.getWorld(), REFILL_STAND_X, REFILL_STAND_Y, REFILL_STAND_Z);
         final UUID id = bot.getUniqueId();
         final long refillCost = ammoRefillCost(round);
         final boolean hasThresholdGun = handle.has(CompanionAbility.AUTO_REFILL)
@@ -8139,7 +8178,7 @@ public final class CompanionBrain {
             setBotSneaking(bot, false);
             return;
         }
-        final Location refillStand = new Location(bot.getWorld(), -6.5, 71.0, 27.5);
+        final Location refillStand = new Location(bot.getWorld(), REFILL_STAND_X, REFILL_STAND_Y, REFILL_STAND_Z);
         final UUID id = bot.getUniqueId();
         final boolean gmRefillLive = grandmasterRefillTripId > 0
                 && now <= grandmasterRefillActiveUntilMillis + 2_000L;
