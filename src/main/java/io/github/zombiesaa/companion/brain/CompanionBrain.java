@@ -213,6 +213,8 @@ public final class CompanionBrain {
     private static final double LIGHTNING_CHAIN_RADIUS = 10.0;
     private static final int LIGHTNING_MAX_TARGETS = 50;
     private static final double LIGHTNING_MIN_SCORE = 100.0;
+    private static final org.bukkit.NamespacedKey POWERUP_PDC_KEY =
+            new org.bukkit.NamespacedKey("zombiesaa", "m4_power_up");
 
     private static final class BotReservation {
         private UUID botId;
@@ -278,6 +280,9 @@ public final class CompanionBrain {
     private int trackedWaveRound = -1;
     private int ecoCalledOutRound = -1;
     private int o1CalledOutRound = -1;
+    /** 0 = unknown, 1 = 3n-1 (R2,5,8,11,14,17,20,23), 2 = 3n (R3,6,9,12,15,18,21,24). */
+    private int detectedInstaPattern = 0;
+    private boolean announcedInstaPattern = false;
     private int grandmasterRefillTripId;
     private long grandmasterRefillStartedAtMillis;
     private long grandmasterRefillActiveUntilMillis;
@@ -395,13 +400,22 @@ public final class CompanionBrain {
             }
         }
 
-        // Feed thrown Coffee TNT bombs into DangerZones (radius 5.0m, high penalty).
+        // Feed thrown Coffee TNT bombs & saved/avoided Insta-Kill drops into DangerZones.
         if (view.world() != null) {
+            final boolean allowInstaNow = round > 24
+                    || ((round == 21 || round == 24) && isLastWaveReadyForInsta(view, round, now));
             for (final Item item : view.world().getEntitiesByClass(Item.class)) {
-                if (item != null && item.isValid() && !item.isDead() && isCoffeeTntBomb(item)) {
+                if (item == null || !item.isValid() || item.isDead()) {
+                    continue;
+                }
+                if (isCoffeeTntBomb(item)) {
                     final Location loc = item.getLocation();
                     zones.add(new CompanionPathfinder.DangerZone(
                             loc.getX(), loc.getY(), loc.getZ(), 5.0, 120.0));
+                } else if (!allowInstaNow && actions.isPowerUpItem(item) && isInstaKillDrop(item)) {
+                    final Location loc = item.getLocation();
+                    zones.add(new CompanionPathfinder.DangerZone(
+                            loc.getX(), loc.getY(), loc.getZ(), 2.5, 95.0));
                 }
             }
         }
@@ -570,6 +584,8 @@ public final class CompanionBrain {
         trackedWaveRound = -1;
         ecoCalledOutRound = -1;
         o1CalledOutRound = -1;
+        detectedInstaPattern = 0;
+        announcedInstaPattern = false;
         grandmasterRefillTripId = 0;
         grandmasterRefillStartedAtMillis = 0L;
         grandmasterRefillActiveUntilMillis = 0L;
@@ -631,7 +647,14 @@ public final class CompanionBrain {
         recentDamageByBot.clear();
         behindSoundRolls.clear();
             announceGrandmasterSpecialRound(view, handles, curRound);
+            // If R2 ended without any Insta-Kill drop, R3 immediately confirms the 3n pattern!
+            if (curRound == 3 && detectedInstaPattern == 0) {
+                detectedInstaPattern = 2;
+                announcedInstaPattern = true;
+                announceGrandmasterCallout(view, handles, "insta 3n");
+            }
         }
+        observeInstaKillPattern(view, handles, curRound, now);
         final int remaining = view.remainingZombies();
         final int liveCount = view.liveZombies().size();
         if (liveCount > 0) {
@@ -6935,6 +6958,20 @@ public final class CompanionBrain {
                     && CompanionNavigator.isInEntranceGateAlcove(item.getLocation().getX(), item.getLocation().getZ())) {
                 continue;
             }
+            // Save Insta tactic (EXTREME & HIGH only):
+            // - R2..R20, R23 (and R25+): strictly avoid picking up Insta-Kill (protects headshot eco & Blobs!)
+            // - R21 & R24: save Insta until the last wave (or blinking) to shred Chgluglu / final wave!
+            final boolean isInsta = isInstaKillDrop(item);
+            if (isInsta && (handle.tier() == CompanionTier.EXTREME || handle.tier() == CompanionTier.HIGH)) {
+                final int r = view.round();
+                final boolean isPickupExceptionRound = (r == 21 || r == 24);
+                if (!isPickupExceptionRound) {
+                    continue;
+                }
+                if (!isLastWaveReadyForInsta(view, r, now) && item.getTicksLived() < 460) {
+                    continue;
+                }
+            }
             // AiPlan rule (EXTREME & HIGH only): remember Bonus Gold and wait until Double Gold is active
             // or blinking (>= 23s). MID bots just grab any Power-Up they see immediately!
             if (mat == Material.GOLD_BLOCK
@@ -6942,13 +6979,13 @@ public final class CompanionBrain {
                     && !doubleGoldActive && item.getTicksLived() < 460) {
                 continue;
             }
-            final double priority = switch (mat) {
+            final double priority = isInsta ? 95.0 : switch (mat) {
                 case ENDER_CHEST -> 100.0; // Shopping Spree
                 case SUNFLOWER -> 85.0;    // Double Gold
                 case GOLD_BLOCK -> 75.0;   // Bonus Gold (when Double Gold active or blinking)
                 case ARROW -> 55.0;        // Max Ammo
                 case PLAYER_HEAD -> 40.0;  // Carpenter
-                default -> 95.0;           // Insta Kill (skull/star)
+                default -> 50.0;
             };
             final double score = priority - dist * 1.2;
             if (score > bestScore) {
@@ -8136,6 +8173,101 @@ public final class CompanionBrain {
      * randomly picks one online Grandmaster (EXTREME) bot to send an authentic English callout
      * visible only to real human players in the current match.
      */
+    private static boolean isInstaKillDrop(final Item item) {
+        if (item == null || item.getItemStack() == null || !item.getItemStack().hasItemMeta()) {
+            return false;
+        }
+        final String id = item.getItemStack().getItemMeta().getPersistentDataContainer()
+                .get(POWERUP_PDC_KEY, org.bukkit.persistence.PersistentDataType.STRING);
+        return "insta_kill".equalsIgnoreCase(id);
+    }
+
+    private boolean isLastWaveReadyForInsta(final GameView view, final int round, final long now) {
+        if (allRemainingSpawnedSinceMillis > 0L) {
+            return true;
+        }
+        if (view == null || view.map() == null || view.session() == null || roundStartedAtMillis <= 0L) {
+            return false;
+        }
+        final RoundDefinition roundDef = view.map().round(round, view.session().getDifficulty()).orElse(null);
+        if (roundDef == null || roundDef.waves().isEmpty()) {
+            return false;
+        }
+        final long lastWaveAtMs = roundDef.waves().get(roundDef.waves().size() - 1).atSeconds() * 1_000L;
+        return (now - roundStartedAtMillis) >= lastWaveAtMs;
+    }
+
+    private void observeInstaKillPattern(final GameView view,
+                                         final Collection<CompanionHandle> handles,
+                                         final int round, final long now) {
+        if (announcedInstaPattern || view == null || round < 2 || round > 24) {
+            return;
+        }
+        if (view.mapId() != null && !"aa".equalsIgnoreCase(view.mapId())) {
+            return;
+        }
+        boolean sawInsta = view.session() != null
+                && view.session().isPowerUpActive(PowerUpType.INSTA_KILL, now);
+        if (!sawInsta && view.world() != null) {
+            for (final Item item : view.world().getEntitiesByClass(Item.class)) {
+                if (item.isValid() && !item.isDead()
+                        && actions.isPowerUpItem(item) && isInstaKillDrop(item)) {
+                    sawInsta = true;
+                    break;
+                }
+            }
+        }
+        if (!sawInsta) {
+            return;
+        }
+        if (round % 3 == 2) {
+            detectedInstaPattern = 1;
+            announcedInstaPattern = true;
+            announceGrandmasterCallout(view, handles, "insta 3n-1");
+        } else if (round % 3 == 0) {
+            detectedInstaPattern = 2;
+            announcedInstaPattern = true;
+            announceGrandmasterCallout(view, handles, "insta 3n");
+        }
+    }
+
+    private void announceGrandmasterCallout(final GameView view,
+                                            final Collection<CompanionHandle> handles,
+                                            final String callout) {
+        if (view == null || handles == null || handles.isEmpty() || callout == null || callout.isBlank()) {
+            return;
+        }
+        final List<CompanionHandle> grandmasters = new java.util.ArrayList<>();
+        final Set<UUID> companionUuids = new HashSet<>();
+        for (final CompanionHandle h : handles) {
+            companionUuids.add(h.uuid());
+            if (h.tier() == CompanionTier.EXTREME) {
+                final Player p = Bukkit.getPlayer(h.uuid());
+                if (p != null && p.isOnline()) {
+                    grandmasters.add(h);
+                }
+            }
+        }
+        if (grandmasters.isEmpty()) {
+            return;
+        }
+        final CompanionHandle speaker = grandmasters.get(
+                ThreadLocalRandom.current().nextInt(grandmasters.size()));
+        for (final Player viewer : view.onlinePlayers()) {
+            if (viewer == null || !viewer.isOnline() || companionUuids.contains(viewer.getUniqueId())) {
+                continue;
+            }
+            final boolean zh = io.github.zombiesaa.i18n.TextLang.isChinese(
+                    io.github.zombiesaa.i18n.LocalizedText.lang(viewer));
+            final Component chatLine = Component.text("<", NamedTextColor.GRAY)
+                    .append(speaker.tier().prefixComponent(zh))
+                    .append(Component.text(speaker.name(), NamedTextColor.WHITE))
+                    .append(Component.text("> ", NamedTextColor.GRAY))
+                    .append(Component.text(callout, NamedTextColor.WHITE));
+            viewer.sendMessage(chatLine);
+        }
+    }
+
     private void announceGrandmasterSpecialRound(final GameView view,
                                                  final Collection<CompanionHandle> handles,
                                                  final int round) {
