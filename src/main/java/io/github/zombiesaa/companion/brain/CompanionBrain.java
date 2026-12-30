@@ -215,6 +215,8 @@ public final class CompanionBrain {
     private static final double LIGHTNING_MIN_SCORE = 100.0;
     private static final org.bukkit.NamespacedKey POWERUP_PDC_KEY =
             new org.bukkit.NamespacedKey("zombiesaa", "m4_power_up");
+    private static final org.bukkit.NamespacedKey GIANT_WARNING_UNTIL_KEY =
+            new org.bukkit.NamespacedKey("zombiesaa", "giant_warning_until");
 
     private static final class BotReservation {
         private UUID botId;
@@ -474,10 +476,19 @@ public final class CompanionBrain {
     }
 
     private boolean isGiantWarningActive(final GameView view, final int round, final long now) {
-        if (view == null || isBoothDefenseRound(round) || roundStartedAtMillis <= 0L) {
+        if (view == null || isBoothDefenseRound(round)) {
             return false;
         }
-        if (view.map() == null || view.session() == null) {
+        // Authoritative server-synced Giant warning sound window (stays 100% accurate even with
+        // EARLY_WAVE_ADVANCE, FAST_ROUND_GAP, or /zb continue!).
+        if (view.world() != null) {
+            final Long until = view.world().getPersistentDataContainer()
+                    .get(GIANT_WARNING_UNTIL_KEY, org.bukkit.persistence.PersistentDataType.LONG);
+            if (until != null && now <= until) {
+                return true;
+            }
+        }
+        if (roundStartedAtMillis <= 0L || view.map() == null || view.session() == null) {
             return false;
         }
         final RoundDefinition roundDef = view.map().round(round, view.session().getDifficulty()).orElse(null);
@@ -1428,12 +1439,15 @@ public final class CompanionBrain {
         }
 
         // 5b. Active 9s Giant spawn warning evacuation (EXTREME / HIGH only — MID & LOW don't know Giant spawns!):
-        //     sprint clear of Giant spawn points BEFORE economy shopping!
+        //     sprint clear of Giant spawn points (< 9.5m) BEFORE pre-aiming or economy shopping!
+        //     Note: GIANT_SAFE_ANCHOR (-4.5, 71, 24.5) is 13.0m from center Giant spawn (0.5, 72, 12.5),
+        //     so using 9.5m evac radius + 1.0m stop distance ensures bots reach the safe anchor and
+        //     cleanly hand off to 5c Giant Pre-Aim instead of looping in 5b!
         if (knowsArenaSpots && giantWarningNow && shouldAvoidGiantSpawns(view, round)
-                && isNearAnyGiantSpawn(bot.getLocation(), view, 12.5)) {
+                && isNearAnyGiantSpawn(bot.getLocation(), view, 9.5)) {
             final Location safeAnchor = new Location(bot.getWorld(),
                     GIANT_SAFE_ANCHOR_X, GIANT_SAFE_ANCHOR_Y, GIANT_SAFE_ANCHOR_Z);
-            navigator.moveToward(bot, safeAnchor, 2.5, movementSpeed(handle.tier()), 2,
+            navigator.moveToward(bot, safeAnchor, 1.0, movementSpeed(handle.tier()), 2,
                     CompanionNavigator.NavPriority.CRITICAL);
             if (visibleTarget != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
                 aimAndShoot(handle, bot, gp, view, visibleTarget, now);
@@ -5712,6 +5726,15 @@ public final class CompanionBrain {
                 }
             }
             if (visibleFallback < 0) {
+                // Currently behind a wall/stall with no LOS to any Giant spawn point: step toward
+                // GIANT_SAFE_ANCHOR (-4.5, 71, 24.5) which has clear sightlines to all 3 Giant spawns!
+                final Location safeAnchor = new Location(bot.getWorld(),
+                        GIANT_SAFE_ANCHOR_X, GIANT_SAFE_ANCHOR_Y, GIANT_SAFE_ANCHOR_Z);
+                if (bot.getLocation().distance(safeAnchor) > 1.5) {
+                    navigator.moveToward(bot, safeAnchor, 1.2, movementSpeed(handle.tier()), 1,
+                            CompanionNavigator.NavPriority.COMBAT);
+                    return true;
+                }
                 return false;
             }
             spawnLoc = spawns.get(visibleFallback);
