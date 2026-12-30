@@ -3924,11 +3924,15 @@ public final class CompanionBrain {
         final boolean vanillaMode = isVanillaMode(view);
         final boolean hasZapperNow = ownsFamily(bot, WeaponFamily.ZAPPER);
         final boolean earlyChestWindow = !ferrisOpen && round < 18;
-        final boolean wantOptionalEarlyChest = handle.isSupportHealer()
+        // In Speedrun mode: as soon as Zapper is secured, IMMEDIATELY move on to Ferris Wheel ->
+        // Ultimate Zapper -> Bumper Cars -> Quick Fire instead of stalling at Lucky Chest for 4-piece!
+        final boolean wantOptionalEarlyChest = speedrunMode
+                ? false
+                : (handle.isSupportHealer()
                 ? (round < 25 && gp.getSkill() != SkillType.HEAL)
                 : (earlyChestWindow && (vanillaMode
                 ? !CompanionWeaponInventory.hasFullFourPieceGraduation(actions, bot, gp)
-                : !hasGraduatedLoadout(bot, gp)));
+                : !hasGraduatedLoadout(bot, gp))));
         final boolean needChestRoll = round < 40 && (!hasZapperNow || wantOptionalEarlyChest);
         if (handle.has(CompanionAbility.LUCKY_CHEST) && needChestRoll) {
             // Do not fight with urgent main-gun ammo refill! Finish refilling before rolling again.
@@ -4074,35 +4078,49 @@ public final class CompanionBrain {
             final long perkCost = wantedPerk == PerkType.QUICK_FIRE ? PerkType.QUICK_FIRE.getBaseCost()
                     : (wantedPerk == PerkType.QUICK_REVIVE ? PerkType.QUICK_REVIVE.getBaseCost()
                     : extraHealthNextCost(extraHealthTier));
-            if (gold >= perkCost && (hasFreePerkSlot || (wantedPerk == PerkType.EXTRA_HEALTH && extraHealthTier > 0)
-                    || replacePerk != null)) {
-                final ComponentDefinition vending = findComponent(view,
-                        ComponentType.PERK_VENDING, "real_perk_vending_bumper");
-                if (vending != null) {
-                    if (threat != null && handle.has(CompanionAbility.SHOOT)) {
-                        aimAndShoot(handle, bot, gp, view, threat, now);
+            // Speedrun mode: always rush Quick Fire immediately; after Quick Fire is owned, only
+            // detour to Bumper Cars for Extra Health / Fast Revive when already nearby (<= 18m),
+            // during pre-round rest, or at R36+ pre-booth prep (never waste time running back & forth!).
+            final boolean nearBumperNow = bot.getLocation().distance(
+                    new Location(bot.getWorld(), 10.5, 71.0, 4.5)) <= 18.0;
+            final boolean speedrunSkipPerkDetour = speedrunMode
+                    && hasQuickFire
+                    && !nearBumperNow
+                    && !isPreRoundRest(view)
+                    && round < 36;
+            if (!speedrunSkipPerkDetour) {
+                if (gold >= perkCost && (hasFreePerkSlot || (wantedPerk == PerkType.EXTRA_HEALTH && extraHealthTier > 0)
+                        || replacePerk != null)) {
+                    final ComponentDefinition vending = findComponent(view,
+                            ComponentType.PERK_VENDING, "real_perk_vending_bumper");
+                    if (vending != null) {
+                        if (threat != null && handle.has(CompanionAbility.SHOOT)) {
+                            aimAndShoot(handle, bot, gp, view, threat, now);
+                        }
+                        announceStage(handle, bot, gp, view, now,
+                                wantedPerk == PerkType.QUICK_FIRE ? "碰碰车：购买快速射击"
+                                        : (wantedPerk == PerkType.QUICK_REVIVE ? "碰碰车：购买快速复活"
+                                        : "碰碰车：升级额外生命 (" + (extraHealthTier + 1) + "/4)"));
+                        return approachAndBuyPerk(handle, bot, gp, view, vending, wantedPerk, replacePerk, now);
                     }
-                    announceStage(handle, bot, gp, view, now,
-                            wantedPerk == PerkType.QUICK_FIRE ? "碰碰车：购买快速射击"
-                                    : (wantedPerk == PerkType.QUICK_REVIVE ? "碰碰车：购买快速复活"
-                                    : "碰碰车：升级额外生命 (" + (extraHealthTier + 1) + "/4)"));
-                    return approachAndBuyPerk(handle, bot, gp, view, vending, wantedPerk, replacePerk, now);
+                }
+                if (!speedrunMode || !hasQuickFire) {
+                    return false;
                 }
             }
-            return false;
         }
 
         // Stage 7.5: Pre-R40 DPS Weapon Core Back-Fill!
         // Guarantee EVERY AI enters R40 with Zapper + at least one strong chest secondary
         // (Rainbow Rifle > Gold Digger > Double Barrel Shotgun).
-        // In Vanilla mode: chestDesire is bypassed and bots roll freely to assemble the full
-        // 4-piece graduation loadout (Zapper + Rainbow Rifle + Gold Digger + Lightning Rod)!
+        // In Vanilla / Speedrun mode: assemble the full 4-piece graduation loadout
+        // (Zapper + Rainbow Rifle + Gold Digger + Lightning Rod) after Ultimate Zapper + Quick Fire!
         final boolean hasGradWeaponsNow = CompanionWeaponInventory.hasGraduatedWeapons(actions, bot);
         final boolean hasTopSecondary = ownsFamily(bot, WeaponFamily.RAINBOW_RIFLE)
                 || ownsFamily(bot, WeaponFamily.GOLD_DIGGER);
         final boolean hasFull4Piece = CompanionWeaponInventory.hasFullFourPieceGraduation(actions, bot, gp);
         if (round < 40 && handle.has(CompanionAbility.LUCKY_CHEST) && gold >= 1_000L) {
-            final boolean needBackfillWeapon = !hasGradWeaponsNow || (vanillaMode && !hasFull4Piece);
+            final boolean needBackfillWeapon = !hasGradWeaponsNow || ((vanillaMode || speedrunMode) && !hasFull4Piece);
             final boolean wantUpgradeDbsgToTop = hasGradWeaponsNow && !hasTopSecondary
                     && round < 36 && gold >= 2_500L && handle.chestDesire() >= 40;
             if (needBackfillWeapon || wantUpgradeDbsgToTop) {
@@ -4111,7 +4129,7 @@ public final class CompanionBrain {
                 if (chest != null) {
                     final ChestState chestState = inspectLuckyChest(bot.getWorld(), view, chest, now);
                     final Location stand = luckyChestStandLocation(bot.getWorld(), chest);
-                    final boolean forcedPreR40 = vanillaMode || (needBackfillWeapon && round >= 28);
+                    final boolean forcedPreR40 = vanillaMode || speedrunMode || (needBackfillWeapon && round >= 28);
                     if (chestState.state() == ChestVisualState.IDLE
                             && !isDestinationBlockedByBlob(stand, view)
                             && (forcedPreR40 || handle.wantsChestRollThisRound(round))
@@ -4121,7 +4139,7 @@ public final class CompanionBrain {
                             aimAndShoot(handle, bot, gp, view, threat, now);
                         }
                         announceStage(handle, bot, gp, view, now,
-                                vanillaMode ? "补抽毕业四件套 (电击枪/彩虹/矿枪/电击棒)"
+                                (vanillaMode || speedrunMode) ? "补抽毕业四件套 (电击枪/彩虹/矿枪/电击棒)"
                                         : (!hasGradWeaponsNow ? "补抽成型副武器 (彩虹/矿枪/双管)" : "补抽彩虹步枪/黄金矿枪"));
                         if (bot.getLocation().distance(stand) > 2.8) {
                             navigator.moveToward(bot, stand, 0.8, movementSpeed(handle.tier()), 0);
@@ -4136,24 +4154,34 @@ public final class CompanionBrain {
         }
 
         // Stage 8: Upgrade Rainbow Rifle -> III, Gold Digger -> V, DBSG -> III
-        //          (and for healers OR any R25+ DPS bot lacking a 2nd chest gun, upgrade their best firearm too!)
+        // In Speedrun mode: NEVER run back and forth across the map just to upgrade secondary weapons;
+        // only upgrade opportunistically when already near Ferris Wheel (<= 18m), during pre-round rest,
+        // or at R36+ pre-booth prep!
         final int secondaryUltSlot = findNextSecondaryUltimateSlot(bot, handle.isSupportHealer(), round);
         if (secondaryUltSlot >= 0) {
-            if (gold >= 1_500L) {
-                final ComponentDefinition ult = findComponent(view,
-                        ComponentType.ULTIMATE_MACHINE, "real_ultimate_ferris");
-                if (ult != null) {
-                    if (threat != null && handle.has(CompanionAbility.SHOOT)) {
-                        aimAndShoot(handle, bot, gp, view, threat, now);
+            final Location ferrisUltStand = new Location(bot.getWorld(), 21.5, 71.0, 30.5);
+            final boolean speedrunSkipUltDetour = speedrunMode
+                    && bot.getLocation().distance(ferrisUltStand) > 18.0
+                    && !isPreRoundRest(view)
+                    && round < 36;
+            if (!speedrunSkipUltDetour) {
+                if (gold >= 1_500L) {
+                    final ComponentDefinition ult = findComponent(view,
+                            ComponentType.ULTIMATE_MACHINE, "real_ultimate_ferris");
+                    if (ult != null) {
+                        if (threat != null && handle.has(CompanionAbility.SHOOT)) {
+                            aimAndShoot(handle, bot, gp, view, threat, now);
+                        }
+                        announceStage(handle, bot, gp, view, now,
+                                handle.isSupportHealer() ? "奶妈位：强化武器" : "强化彩虹步枪/黄金矿枪");
+                        return approachStandAndUse(handle, bot, view,
+                                ferrisUltStand, ult, "ultimate secondary", now, secondaryUltSlot);
                     }
-                    announceStage(handle, bot, gp, view, now,
-                            handle.isSupportHealer() ? "奶妈位：强化武器" : "强化彩虹步枪/黄金矿枪");
-                    return approachStandAndUse(handle, bot, view,
-                            new Location(bot.getWorld(), 21.5, 71.0, 30.5),
-                            ult, "ultimate secondary", now, secondaryUltSlot);
+                }
+                if (!speedrunMode) {
+                    return false;
                 }
             }
-            return false;
         }
 
         // Stage 9: Diamond Boots -> Helmet -> Leggings -> Extra Health 5 -> Diamond Chestplate
