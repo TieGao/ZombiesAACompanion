@@ -8281,16 +8281,18 @@ public final class CompanionBrain {
         }
         final CompanionHandle speaker = grandmasters.get(
                 ThreadLocalRandom.current().nextInt(grandmasters.size()));
+        final Player speakerPlayer = Bukkit.getPlayer(speaker.uuid());
+        final NamedTextColor speakerNameColor = companionNameColor(speakerPlayer);
         for (final Player viewer : view.onlinePlayers()) {
             if (viewer == null || !viewer.isOnline() || companionUuids.contains(viewer.getUniqueId())) {
                 continue;
             }
             final boolean zh = io.github.zombiesaa.i18n.TextLang.isChinese(
                     io.github.zombiesaa.i18n.LocalizedText.lang(viewer));
-            final Component chatLine = Component.text("<", NamedTextColor.GRAY)
+            final Component chatLine = Component.empty()
                     .append(speaker.tier().prefixComponent(zh))
-                    .append(Component.text(speaker.name(), NamedTextColor.WHITE))
-                    .append(Component.text("> ", NamedTextColor.GRAY))
+                    .append(Component.text(speaker.name(), speakerNameColor))
+                    .append(Component.text(": ", NamedTextColor.GRAY))
                     .append(Component.text(callout, NamedTextColor.WHITE));
             viewer.sendMessage(chatLine);
         }
@@ -8325,6 +8327,8 @@ public final class CompanionBrain {
         }
         final CompanionHandle speaker = grandmasters.get(
                 ThreadLocalRandom.current().nextInt(grandmasters.size()));
+        final Player speakerPlayer = Bukkit.getPlayer(speaker.uuid());
+        final NamedTextColor speakerNameColor = companionNameColor(speakerPlayer);
         if (callout.contains("eco") || callout.contains("blob") || callout.contains("magma")) {
             ecoCalledOutRound = round;
         }
@@ -8337,10 +8341,10 @@ public final class CompanionBrain {
             }
             final boolean zh = io.github.zombiesaa.i18n.TextLang.isChinese(
                     io.github.zombiesaa.i18n.LocalizedText.lang(viewer));
-            final Component chatLine = Component.text("<", NamedTextColor.GRAY)
+            final Component chatLine = Component.empty()
                     .append(speaker.tier().prefixComponent(zh))
-                    .append(Component.text(speaker.name(), NamedTextColor.WHITE))
-                    .append(Component.text("> ", NamedTextColor.GRAY))
+                    .append(Component.text(speaker.name(), speakerNameColor))
+                    .append(Component.text(": ", NamedTextColor.GRAY))
                     .append(Component.text(callout, NamedTextColor.WHITE));
             viewer.sendMessage(chatLine);
         }
@@ -8438,6 +8442,27 @@ public final class CompanionBrain {
 
     private String targetName(final LivingEntity entity) {
         return entity.getType().name().toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * Name colour for companion callout lines. ArcadeCore mirrors each player's
+     * rank team onto every scoreboard, so a ranked bot inherits its rank colour;
+     * unranked bots (and ordinary companion bots) stay pure white.
+     */
+    private static NamedTextColor companionNameColor(final Player bot) {
+        if (bot == null) {
+            return NamedTextColor.WHITE;
+        }
+        final org.bukkit.scoreboard.Scoreboard board = bot.getScoreboard();
+        org.bukkit.scoreboard.Team team = board == null ? null : board.getEntryTeam(bot.getName());
+        if (team == null && Bukkit.getScoreboardManager() != null) {
+            team = Bukkit.getScoreboardManager().getMainScoreboard().getEntryTeam(bot.getName());
+        }
+        if (team != null && team.hasColor()
+                && team.color() instanceof NamedTextColor color) {
+            return color;
+        }
+        return NamedTextColor.WHITE;
     }
 
     private Location blockCenter(final Player bot, final io.github.zombiesaa.map.BlockPos pos) {
