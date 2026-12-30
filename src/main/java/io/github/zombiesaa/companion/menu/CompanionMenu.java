@@ -115,6 +115,22 @@ public final class CompanionMenu implements CompanionMenuProvider, Listener {
         private GameView view;
     }
 
+    /** Closes any currently open AI Companion GUI menus (e.g. when the game starts). */
+    public void closeAllMenus() {
+        if (openMenus.isEmpty()) {
+            return;
+        }
+        final List<UUID> viewers = new ArrayList<>(openMenus.keySet());
+        openMenus.clear();
+        for (final UUID id : viewers) {
+            final Player p = Bukkit.getPlayer(id);
+            if (p != null && p.isOnline()
+                    && p.getOpenInventory().getTopInventory().getHolder() instanceof Holder) {
+                p.closeInventory();
+            }
+        }
+    }
+
     @Override
     public boolean isAvailable() {
         return manager.settings().enabled();
@@ -173,8 +189,10 @@ public final class CompanionMenu implements CompanionMenuProvider, Listener {
             infoLore.add(line(zh ? "未检测到 BetterStresstestbots，无法生成陪玩。"
                     : "BetterStresstestbots not detected; spawning unavailable.", NamedTextColor.RED));
         }
-        infoLore.add(line(zh ? "左键卡片：详细配置 | 右键：快捷开关 | Shift+左键：切档位"
-                : "Left-click: details | Right-click: toggle | Shift+Left: cycle tier", NamedTextColor.YELLOW));
+        infoLore.add(line(zh ? "左键卡片：详细设置 | 右键：快捷开关"
+                : "Left-click: details | Right-click: toggle", NamedTextColor.YELLOW));
+        infoLore.add(line(zh ? "Shift+左键：升级档位 | Shift+右键：降级档位"
+                : "Shift+Left: upgrade tier | Shift+Right: downgrade tier", NamedTextColor.GOLD));
         infoLore.add(line(zh ? "按 ESC 随时关闭菜单。" : "Press ESC anytime to close.", NamedTextColor.DARK_GRAY));
         inv.setItem(OVERVIEW_INFO_SLOT, item(available ? Material.NETHER_STAR : Material.BARRIER,
                 zh ? "AI 陪玩总览" : "AI Companion Overview",
@@ -342,8 +360,11 @@ public final class CompanionMenu implements CompanionMenuProvider, Listener {
                 line(zh ? "生效能力：" + slot.effectiveAbilities().size() + "/" + CompanionAbility.values().length
                         : "Active abilities: " + slot.effectiveAbilities().size() + "/" + CompanionAbility.values().length,
                         NamedTextColor.GRAY),
-                line(zh ? "左键：详细设置 | 右键：开关 | Shift+左键：切档位"
-                        : "Left: details | Right: toggle | Shift+Left: cycle tier", NamedTextColor.YELLOW));
+                Component.empty(),
+                line(zh ? "左键：详细设置 | 右键：开关"
+                        : "Left: details | Right: toggle", NamedTextColor.YELLOW),
+                line(zh ? "Shift+左键：升级档位 | Shift+右键：降级档位"
+                        : "Shift+Left: upgrade tier | Shift+Right: downgrade tier", NamedTextColor.AQUA));
         final ItemStack stack = item(material, "#" + slotNumber + " " + slot.name(),
                 slot.enabled() ? NamedTextColor.GREEN : NamedTextColor.GRAY, lore);
         if (slot.enabled()) {
@@ -384,6 +405,20 @@ public final class CompanionMenu implements CompanionMenuProvider, Listener {
                     continue;
                 }
                 final int slotNumber = i + 1;
+                if (event.isShiftClick()) {
+                    if (!ensureEditable(player, editable)) {
+                        return;
+                    }
+                    final CompanionSlotSettings s = manager.settings().slot(slotNumber);
+                    final CompanionTier[] tiers = CompanionTier.values();
+                    final int delta = event.isRightClick() ? (tiers.length - 1) : 1;
+                    s.setTier(tiers[(s.tier().ordinal() + delta) % tiers.length]);
+                    manager.syncSlot(slotNumber);
+                    player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 0.55f,
+                            event.isRightClick() ? 1.1f : 1.35f);
+                    render(player, state);
+                    return;
+                }
                 if (event.isRightClick()) {
                     if (!ensureEditable(player, editable)) {
                         return;
@@ -391,18 +426,6 @@ public final class CompanionMenu implements CompanionMenuProvider, Listener {
                     final CompanionSlotSettings s = manager.settings().slot(slotNumber);
                     manager.setSlotEnabled(slotNumber, !s.enabled(), player);
                     player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 0.55f, 1.3f);
-                    render(player, state);
-                    return;
-                }
-                if (event.isShiftClick()) {
-                    if (!ensureEditable(player, editable)) {
-                        return;
-                    }
-                    final CompanionSlotSettings s = manager.settings().slot(slotNumber);
-                    final CompanionTier[] tiers = CompanionTier.values();
-                    s.setTier(tiers[(s.tier().ordinal() + 1) % tiers.length]);
-                    manager.syncSlot(slotNumber);
-                    player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 0.55f, 1.35f);
                     render(player, state);
                     return;
                 }

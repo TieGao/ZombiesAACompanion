@@ -54,6 +54,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
     private CompanionSettings settings;
     private CompanionMenu menu;
     private CompanionDebugGui debugGui;
+    private boolean closedMenusForRunning = false;
     private UUID currentSessionId;
     private UUID currentOwnerId;
     private final List<Integer> sessionSkinOrder = new ArrayList<>();
@@ -396,6 +397,7 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
             currentSessionId = view.sessionId();
         }
         if (view.phase() != GamePhase.RUNNING) {
+            closedMenusForRunning = false;
             final long prepNow = System.currentTimeMillis();
             syncCompanionTabNames(view);
             if (prepNow - lastPrefixSyncAtMillis >= 1_000L) {
@@ -419,6 +421,12 @@ public final class CompanionManager implements CompanionProvider, CompanionMenuP
                 }
             }
             return;
+        }
+        if (!closedMenusForRunning) {
+            closedMenusForRunning = true;
+            if (menu != null) {
+                menu.closeAllMenus();
+            }
         }
         final long now = System.currentTimeMillis();
         syncCompanionTabNames(view);
