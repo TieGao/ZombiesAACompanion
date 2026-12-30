@@ -236,9 +236,13 @@ public final class CompanionBrain {
     private final Map<UUID, Integer> giantPreAimAssignments = new HashMap<>();
     private final Map<UUID, String> roundStartWindowPreAim = new HashMap<>();
     private final Map<UUID, RecentDamageMemory> recentDamageByBot = new HashMap<>();
+    private final Map<String, BehindSoundRoll> behindSoundRolls = new HashMap<>();
 
     private record RecentDamageMemory(UUID attackerId, Location attackerLoc,
                                       long untilMillis, EntityDamageEvent lastEventRef) {
+    }
+
+    private record BehindSoundRoll(boolean heard, long untilMillis) {
     }
     private final Map<UUID, String> traineeWindowClaims = new HashMap<>();
     private final Set<UUID> grandmasterUuids = new HashSet<>();
@@ -533,6 +537,7 @@ public final class CompanionBrain {
         giantPreAimAssignments.clear();
         roundStartWindowPreAim.clear();
         recentDamageByBot.clear();
+        behindSoundRolls.clear();
         traineeWindowClaims.clear();
         grandmasterUuids.clear();
         activeReviversByTarget.clear();
@@ -624,6 +629,7 @@ public final class CompanionBrain {
             giantPreAimAssignments.clear();
         roundStartWindowPreAim.clear();
         recentDamageByBot.clear();
+        behindSoundRolls.clear();
             announceGrandmasterSpecialRound(view, handles, curRound);
         }
         final int remaining = view.remainingZombies();
@@ -1026,7 +1032,7 @@ public final class CompanionBrain {
                     if (boothRound && isOnBoothPlatform(bot.getLocation(), 72.00)) {
                         holdBoothPosition(handle, bot, view, round, false, false, passiveReviving, now);
                     } else if (!boothRound && handle.has(CompanionAbility.DODGE) && !passiveReviving) {
-                        navigator.dodge(bot, nearbyThreats(bot, view, 12.0), 7.5,
+                        navigator.dodge(bot, perceivedNearbyThreats(handle, bot, view, 12.0, now), 7.5,
                                 movementSpeed(handle.tier()) * 0.78, 200L,
                                 threatClassifier(view, instaKill));
                     }
@@ -1064,7 +1070,7 @@ public final class CompanionBrain {
                         closeFarmedBlob.getEyeLocation(), now, 400L)) {
                     handle.setBlockCooldownUntilMillis(now + 800L);
                     if (handle.has(CompanionAbility.DODGE)) {
-                        navigator.dodge(bot, nearbyThreats(bot, view, 13.0), 8.5,
+                        navigator.dodge(bot, perceivedNearbyThreats(handle, bot, view, 13.0, now), 8.5,
                                 movementSpeed(handle.tier()) * 0.90, 180L,
                                 threatClassifier(view, instaKill));
                     }
@@ -1072,7 +1078,7 @@ public final class CompanionBrain {
                     return;
                 }
                 if (handle.has(CompanionAbility.DODGE)
-                        && navigator.dodge(bot, nearbyThreats(bot, view, 13.0), 8.5,
+                        && navigator.dodge(bot, perceivedNearbyThreats(handle, bot, view, 13.0, now), 8.5,
                         movementSpeed(handle.tier()) * 1.05, 180L,
                         threatClassifier(view, instaKill))) {
                     // If a non-blob zombie is ALSO pressuring us while retreating, fire back cleanly!
@@ -1574,7 +1580,7 @@ public final class CompanionBrain {
                     now, rangedDanger ? 420L : 480L)) {
                 handle.setBlockCooldownUntilMillis(now + (rangedDanger ? 850L : 950L));
                 if (handle.has(CompanionAbility.DODGE)) {
-                    navigator.dodge(bot, nearbyThreats(bot, view, rangedDanger ? 22.0 : 12.0), preferred,
+                    navigator.dodge(bot, perceivedNearbyThreats(handle, bot, view, rangedDanger ? 22.0 : 12.0, now), preferred,
                             movementSpeed(handle.tier()) * 0.78, 220L,
                             threatClassifier(view, instaKill));
                 }
@@ -1605,7 +1611,7 @@ public final class CompanionBrain {
                     navigator.brake(bot);
                 }
             } else if (basicKiteTier && (distance < 9.0 || rangedDanger || holdFire)
-                    && navigator.dodge(bot, nearbyThreats(bot, view, rangedDanger ? 22.0 : 12.0),
+                    && navigator.dodge(bot, perceivedNearbyThreats(handle, bot, view, rangedDanger ? 22.0 : 12.0, now),
                     preferred, moveSpd, handle.tier().dodgeReactionMillis(),
                     threatClassifier(view, instaKill), allowBreakoutSprintJump)) {
                 handle.setLastAction(rangedDanger
@@ -1653,7 +1659,7 @@ public final class CompanionBrain {
         //     Keep healthy standoff distance instead of standing still until it jumps on us!
         final LivingEntity nearbyFarmedBlob = nearestProtectedBlobByEdge(bot, view, instaKill, 5.5);
         if (nearbyFarmedBlob != null && handle.has(CompanionAbility.DODGE)) {
-            if (navigator.dodge(bot, nearbyThreats(bot, view, 13.0), 8.5,
+            if (navigator.dodge(bot, perceivedNearbyThreats(handle, bot, view, 13.0, now), 8.5,
                     movementSpeed(handle.tier()) * 0.92, 220L,
                     threatClassifier(view, instaKill))) {
                 handle.setLastAction("keep distance blob");
@@ -3023,7 +3029,7 @@ public final class CompanionBrain {
                 if (handle.has(CompanionAbility.DODGE)
                         && ((edgeDist < 7.0 && cleanupTarget.getType() != EntityType.GHAST)
                         || hasAnyThreatWithinEdge(bot, view, 5.5))) {
-                    navigator.dodge(bot, nearbyThreats(bot, view, 12.0), 8.5,
+                    navigator.dodge(bot, perceivedNearbyThreats(handle, bot, view, 12.0, now), 8.5,
                             movementSpeed(handle.tier()), handle.tier().dodgeReactionMillis(),
                             threatClassifier(view, instaKill));
                 } else if (edgeDist > 14.0 && cleanupTarget.getType() != EntityType.GHAST) {
@@ -3474,7 +3480,7 @@ public final class CompanionBrain {
     private LivingEntity selectFallenBoothTarget(final CompanionHandle handle, final Player bot,
                                                  final GameView view, final boolean instaKill,
                                                  final long now) {
-        final double halfFovCos = Math.cos(Math.toRadians(fovDegrees(handle.tier()) * 0.5));
+        final double halfFovCos = Math.cos(Math.toRadians(fovDegrees(handle.tier(), true) * 0.5));
         final Vector lookDir = bot.getLocation().getDirection().setY(0);
         if (lookDir.lengthSquared() > 0.0001) {
             lookDir.normalize();
@@ -3494,7 +3500,7 @@ public final class CompanionBrain {
                 continue;
             }
             final boolean recentAttacker = isRecentAttacker(bot, mob, now);
-            if (!recentAttacker && !isWithinPerception(bot, lookDir, halfFovCos, mob, now)) {
+            if (!recentAttacker && !isWithinPerception(handle, bot, lookDir, halfFovCos, mob, now)) {
                 continue;
             }
             final Location aimPoint = CompanionShotSimulator.findBestAimPoint(
@@ -4599,7 +4605,8 @@ public final class CompanionBrain {
      */
     private LivingEntity selectPerceivedTarget(final CompanionHandle handle, final Player bot,
                                                final GameView view, final boolean instaKill) {
-        final double halfFovCos = Math.cos(Math.toRadians(fovDegrees(handle.tier()) * 0.5));
+        final boolean boothRestricted = view != null && isBoothDefenseRound(view.round());
+        final double halfFovCos = Math.cos(Math.toRadians(fovDegrees(handle.tier(), boothRestricted) * 0.5));
         final Vector lookDir = bot.getLocation().getDirection().setY(0);
         if (lookDir.lengthSquared() > 0.0001) {
             lookDir.normalize();
@@ -4621,7 +4628,7 @@ public final class CompanionBrain {
                 .filter(e -> bot.hasLineOfSight(e)
                         || (isHighOrExtreme && isCubeBlob(e)
                         && CompanionShotSimulator.findBestAimPoint(bot, e, 32.0, 0.35, false) != null))
-                .filter(e -> speedrunLastWaveVision || isWithinPerception(bot, lookDir, halfFovCos, e, now))
+                .filter(e -> speedrunLastWaveVision || isWithinPerception(handle, bot, lookDir, halfFovCos, e, now))
                 .filter(e -> !protectBlobs || !shouldHoldFireForBlob(e, bot, view, instaKill))
                 .filter(e -> !protectBlobs || !isShotBlockedByProtectedBlob(bot,
                         e.getLocation().add(0.0, e.getHeight() * 0.55, 0.0), e, view, instaKill, 1.2))
@@ -4664,15 +4671,63 @@ public final class CompanionBrain {
         return best;
     }
 
-    private boolean isWithinPerception(final Player bot, final Vector lookDir,
-                                       final double halfFovCos, final LivingEntity mob,
-                                       final long now) {
+    /**
+     * Filters threats passed to AutoDodge so bots NEVER dodge unseen mobs behind their FOV,
+     * unless they heard footsteps/mob sounds (EXTREME 100%, HIGH 70%) or just took damage (100%).
+     */
+    private List<LivingEntity> perceivedNearbyThreats(final CompanionHandle handle, final Player bot,
+                                                      final GameView view, final double radius,
+                                                      final long now) {
+        final List<LivingEntity> raw = nearbyThreats(bot, view, radius);
+        if (raw.isEmpty()) {
+            return raw;
+        }
+        final boolean boothRestricted = view != null && isBoothDefenseRound(view.round());
+        final double halfFovCos = Math.cos(Math.toRadians(fovDegrees(handle.tier(), boothRestricted) * 0.5));
+        final Vector lookDir = bot.getLocation().getDirection().setY(0);
+        if (lookDir.lengthSquared() > 0.0001) {
+            lookDir.normalize();
+        }
+        final List<LivingEntity> out = new java.util.ArrayList<>(raw.size());
+        for (final LivingEntity mob : raw) {
+            if (isWithinPerception(handle, bot, lookDir, halfFovCos, mob, now)) {
+                out.add(mob);
+            }
+        }
+        return out;
+    }
+
+    private boolean canHearBehindMob(final CompanionHandle handle, final Player bot,
+                                     final LivingEntity mob, final long now) {
+        if (handle == null || bot == null || mob == null) {
+            return false;
+        }
+        if (handle.tier() == CompanionTier.EXTREME) {
+            return true; // Grandmaster 100% hears footsteps / mob sounds within HEARING_RADIUS
+        }
+        if (handle.tier() == CompanionTier.HIGH) {
+            // Elite weakened sound localization: 70% trigger probability per mob (cached 3s to prevent tick spam)
+            final String key = bot.getUniqueId().toString() + ":" + mob.getUniqueId();
+            final BehindSoundRoll existing = behindSoundRolls.get(key);
+            if (existing != null && now <= existing.untilMillis()) {
+                return existing.heard();
+            }
+            final boolean heard = ThreadLocalRandom.current().nextDouble() < 0.70;
+            behindSoundRolls.put(key, new BehindSoundRoll(heard, now + 3_000L));
+            return heard;
+        }
+        return false; // MID / LOW have no behind-FOV sound localization
+    }
+
+    private boolean isWithinPerception(final CompanionHandle handle, final Player bot,
+                                       final Vector lookDir, final double halfFovCos,
+                                       final LivingEntity mob, final long now) {
         if (isRecentAttacker(bot, mob, now)) {
-            return true; // Felt damage from this mob -> aware of where the attack came from!
+            return true; // 100% aware of any attacker that just damaged us!
         }
         final double distSq = mob.getLocation().distanceSquared(bot.getLocation());
-        if (distSq <= 2.2 * 2.2) {
-            return true; // Physical body-bump melee contact only (no 5.5m 360-degree radar)
+        if (distSq <= 1.6 * 1.6) {
+            return true; // Physical body-bump contact
         }
         final Vector toMob = mob.getLocation().toVector()
                 .subtract(bot.getLocation().toVector()).setY(0);
@@ -4680,15 +4735,31 @@ public final class CompanionBrain {
             return true;
         }
         toMob.normalize();
-        return lookDir.dot(toMob) >= halfFovCos;
+        if (lookDir.dot(toMob) >= halfFovCos) {
+            return true; // Inside forward camera FOV cone
+        }
+        // Behind FOV: only perceived if within hearing range AND bot's tier hears mob footsteps/sounds
+        return distSq <= HEARING_RADIUS * HEARING_RADIUS && canHearBehindMob(handle, bot, mob, now);
     }
 
     private double fovDegrees(final CompanionTier tier) {
+        return fovDegrees(tier, false);
+    }
+
+    private double fovDegrees(final CompanionTier tier, final boolean boothRestricted) {
+        if (boothRestricted) {
+            return switch (tier) {
+                case LOW -> 85.0;
+                case MID -> 95.0;
+                case HIGH -> 105.0;
+                case EXTREME -> 110.0;
+            };
+        }
         return switch (tier) {
             case LOW -> 85.0;
-            case MID -> 95.0;
-            case HIGH -> 105.0;
-            case EXTREME -> 110.0;
+            case MID -> 105.0;
+            case HIGH -> 125.0;
+            case EXTREME -> 150.0;
         };
     }
 
