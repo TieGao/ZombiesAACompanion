@@ -400,7 +400,10 @@ public final class CompanionBrain {
             }
         }
 
-        // Feed thrown Coffee TNT bombs & saved/avoided Insta-Kill drops into DangerZones.
+        // Feed thrown Coffee TNT bombs, live avoided Insta-Kill drops, and (on Insta rounds)
+        // Park Entrance window fallback drop points (window.trigger(), pickup radius = 1.75m ->
+        // keep >= 2.25m standoff!) into DangerZones so Grandmasters never accidentally pick up
+        // an Insta-Kill relocated right under their feet!
         if (view.world() != null) {
             final boolean allowInstaNow = round > 24
                     || ((round == 21 || round == 24) && isLastWaveReadyForInsta(view, round, now));
@@ -415,7 +418,23 @@ public final class CompanionBrain {
                 } else if (!allowInstaNow && actions.isPowerUpItem(item) && isInstaKillDrop(item)) {
                     final Location loc = item.getLocation();
                     zones.add(new CompanionPathfinder.DangerZone(
-                            loc.getX(), loc.getY(), loc.getZ(), 2.5, 95.0));
+                            loc.getX(), loc.getY(), loc.getZ(), 2.5, 110.0));
+                }
+            }
+            if (!allowInstaNow && isPotentialInstaRound(round) && view.map() != null) {
+                for (final WindowDefinition win : view.map().windows()) {
+                    if (win == null || win.trigger() == null) {
+                        continue;
+                    }
+                    final String area = win.area();
+                    if (area != null && !area.isBlank()
+                            && !"park_entrance".equalsIgnoreCase(area)
+                            && !"Park Entrance".equalsIgnoreCase(area)) {
+                        continue;
+                    }
+                    zones.add(new CompanionPathfinder.DangerZone(
+                            win.trigger().centerX(), win.trigger().y(), win.trigger().centerZ(),
+                            2.25, 55.0));
                 }
             }
         }
@@ -1513,7 +1532,9 @@ public final class CompanionBrain {
                         && view.session().getBrokenBoards(post.windowId) > 0
                         && nearestThreatAny(bot, view, 8.5) == null;
                 final WindowDefinition postWin = ownWindowBroken ? findWindowById(view, post.windowId) : null;
-                if (postWin != null && !hasThreatNear(view, blockCenter(bot, postWin.trigger()), 7.5)) {
+                if (postWin != null
+                        && !hasThreatNear(view, blockCenter(bot, postWin.trigger()), 7.5)
+                        && !hasAvoidedInstaNear(bot.getWorld(), blockCenter(bot, postWin.trigger()), 2.4, view, round, now)) {
                     final Location winTarget = blockCenter(bot, postWin.trigger());
                     final double distToWin = Math.hypot(
                             botLoc.getX() - winTarget.getX(), botLoc.getZ() - winTarget.getZ());
@@ -1530,9 +1551,14 @@ public final class CompanionBrain {
                     handle.setLastAction("repair post " + post.label);
                     return;
                 }
-                final double horizDist = Math.hypot(botLoc.getX() - post.x, botLoc.getZ() - post.z);
+                // Grandmaster (EXTREME) stands >= 2.35m from the window's Power-Up fallback carpet
+                // (plugin PICKUP_RADIUS_XZ = 1.75m) on R2+ so window-relocated Insta-Kill / Bonus Gold
+                // never spawns directly underfoot and triggers accidental pickup!
+                final Location postLoc = (handle.tier() == CompanionTier.EXTREME && round >= 2)
+                        ? safeOpeningPostLocation(bot, view, post)
+                        : new Location(bot.getWorld(), post.x, post.y, post.z);
+                final double horizDist = Math.hypot(botLoc.getX() - postLoc.getX(), botLoc.getZ() - postLoc.getZ());
                 if (horizDist > 0.75) {
-                    final Location postLoc = new Location(bot.getWorld(), post.x, post.y, post.z);
                     navigator.moveToward(bot, postLoc, 0.45, movementSpeed(handle.tier()), 0,
                             CompanionNavigator.NavPriority.COMBAT);
                     setBotSneaking(bot, passiveReviving);
@@ -8201,6 +8227,65 @@ public final class CompanionBrain {
      * randomly picks one online Grandmaster (EXTREME) bot to send an authentic English callout
      * visible only to real human players in the current match.
      */
+    /**
+     * Shifts an Opening Post A/B/C/D holding spot slightly inward toward the plaza center so
+     * horizontal distance from the window's Power-Up fallback carpet ({@code window.trigger()})
+     * is at least {@code 2.35} blocks (strictly outside {@code PowerUpDisplayRules.PICKUP_RADIUS_XZ = 1.75}).
+     */
+    private Location safeOpeningPostLocation(final Player bot, final GameView view, final OpeningPost post) {
+        final Location base = new Location(bot.getWorld(), post.x, post.y, post.z);
+        final WindowDefinition win = findWindowById(view, post.windowId);
+        if (win == null || win.trigger() == null) {
+            return base;
+        }
+        final double tx = win.trigger().centerX();
+        final double tz = win.trigger().centerZ();
+        if (Math.hypot(post.x - tx, post.z - tz) >= 2.30) {
+            return base;
+        }
+        final double dx = ARENA_CENTER_X - tx;
+        final double dz = ARENA_CENTER_Z - tz;
+        final double len = Math.hypot(dx, dz);
+        if (len < 0.1) {
+            return base;
+        }
+        final double standoff = 2.35;
+        return new Location(bot.getWorld(), tx + (dx / len) * standoff, 71.0, tz + (dz / len) * standoff);
+    }
+
+    private boolean isPotentialInstaRound(final int round) {
+        if (round < 2 || round > 24) {
+            return false;
+        }
+        if (detectedInstaPattern == 1) {
+            return round % 3 == 2;
+        }
+        if (detectedInstaPattern == 2) {
+            return round % 3 == 0;
+        }
+        return round == 2 || round == 3;
+    }
+
+    private boolean hasAvoidedInstaNear(final org.bukkit.World world, final Location center,
+                                        final double radius, final GameView view,
+                                        final int round, final long now) {
+        if (world == null || center == null || round > 24) {
+            return false;
+        }
+        if ((round == 21 || round == 24) && isLastWaveReadyForInsta(view, round, now)) {
+            return false;
+        }
+        final double rSq = radius * radius;
+        for (final Item item : world.getEntitiesByClass(Item.class)) {
+            if (item.isValid() && !item.isDead()
+                    && actions.isPowerUpItem(item) && isInstaKillDrop(item)
+                    && item.getLocation().distanceSquared(center) <= rSq) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean isInstaKillDrop(final Item item) {
         if (item == null || item.getItemStack() == null || !item.getItemStack().hasItemMeta()) {
             return false;
