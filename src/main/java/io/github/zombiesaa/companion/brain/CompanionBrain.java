@@ -48,6 +48,8 @@ import org.bukkit.entity.Slime;
 import org.bukkit.entity.SmallFireball;
 import org.bukkit.entity.TextDisplay;
 import org.bukkit.entity.Zombie;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryAction;
 import org.bukkit.event.inventory.InventoryClickEvent;
@@ -233,6 +235,11 @@ public final class CompanionBrain {
     private final Map<UUID, WorldEnderSpot> worldEnderSpotAssignments = new HashMap<>();
     private final Map<UUID, Integer> giantPreAimAssignments = new HashMap<>();
     private final Map<UUID, String> roundStartWindowPreAim = new HashMap<>();
+    private final Map<UUID, RecentDamageMemory> recentDamageByBot = new HashMap<>();
+
+    private record RecentDamageMemory(UUID attackerId, Location attackerLoc,
+                                      long untilMillis, EntityDamageEvent lastEventRef) {
+    }
     private final Map<UUID, String> traineeWindowClaims = new HashMap<>();
     private final Set<UUID> grandmasterUuids = new HashSet<>();
     private final Map<UUID, UUID> activeReviversByTarget = new HashMap<>();
@@ -507,6 +514,7 @@ public final class CompanionBrain {
         worldEnderSpotAssignments.clear();
         giantPreAimAssignments.clear();
         roundStartWindowPreAim.clear();
+        recentDamageByBot.clear();
         traineeWindowClaims.clear();
         grandmasterUuids.clear();
         activeReviversByTarget.clear();
@@ -597,6 +605,7 @@ public final class CompanionBrain {
             sawLiveZombieInTrackedRound = false;
             giantPreAimAssignments.clear();
         roundStartWindowPreAim.clear();
+        recentDamageByBot.clear();
             announceGrandmasterSpecialRound(view, handles, curRound);
         }
         final int remaining = view.remainingZombies();
@@ -777,6 +786,7 @@ public final class CompanionBrain {
 
         handle.setLastAction("idle");
         handle.observeKills(gp.getKills(), now);
+        observeIncomingDamage(bot, now);
         final int round = view == null ? 0 : view.round();
         handle.onRoundObserved(round);
         final Player squadOwner = owner(bot, view, handle.ownerId());
@@ -3070,15 +3080,27 @@ public final class CompanionBrain {
                 navigator.brake(bot);
             }
 
-            final LivingEntity groundTarget = selectBoothTarget(bot, view, instaKill, false);
-            final LivingEntity shootMob = groundTarget != null ? groundTarget : visibleTarget;
-            int shotsFired = 0;
+            final LivingEntity shootMob = selectFallenBoothTarget(handle, bot, view, instaKill, now);
+            boolean fired = false;
             if (shootMob != null && !holdFire && handle.has(CompanionAbility.SHOOT)) {
-                shotsFired = fireBoothAtomicBurst(handle, bot, gp, view, shootMob, now);
+                // Humanized smooth aim + gunswap (NO 1-tick snapLookExact spinbot!)
+                fired = aimAndShoot(handle, bot, gp, view, shootMob, now);
+            } else {
+                // No target currently in real FOV: if recently damaged, smoothly turn toward where
+                // the hit came from; otherwise smoothly scan inside the open plaza arc [-3.75°, +183°].
+                final RecentDamageMemory dmg = recentDamageByBot.get(bot.getUniqueId());
+                if (dmg != null && now <= dmg.untilMillis() && dmg.attackerLoc() != null
+                        && dmg.attackerLoc().getWorld().equals(bot.getWorld())) {
+                    final float dmgYaw = yawToward(bot.getEyeLocation(), dmg.attackerLoc());
+                    smoothTurnToAngles(bot, dmgYaw, 0.0f, aimTurnSpeedYaw(handle.tier()) * 0.75f);
+                } else {
+                    final float scanYaw = 90.0f + (float) (Math.sin(now / 900.0 + handle.slot()) * 65.0);
+                    smoothTurnToAngles(bot, scanYaw, 0.0f, 12.0f);
+                }
             }
-            handle.setLastAction(shotsFired > 0
-                    ? "fallen gunswap(" + shotsFired + ")"
-                    : "fallen hold near ally");
+            handle.setLastAction(fired
+                    ? "fallen gunswap"
+                    : (shootMob != null ? "fallen track" : "fallen hold near ally"));
             return;
         }
 
@@ -3354,6 +3376,9 @@ public final class CompanionBrain {
             if (onBooth && !isWithinBoothVisualFov(bot, aimPoint, giantDps, sneaking)) {
                 continue; // Outside real player booth sightlines -> no ESP target lock!
             }
+            if (!onBooth && !isWithinFallenBoothArc(bot, aimPoint)) {
+                continue; // Never 360-degree ESP lock behind the booth wall when off the ledge
+            }
             if (isShotBlockedByProtectedBlob(bot, aimPoint, mob, view, instaKill, 1.2)) {
                 continue;
             }
@@ -3383,6 +3408,139 @@ public final class CompanionBrain {
             }
         }
         return best;
+    }
+
+    /**
+     * Measured open visual yaw arc from the booth floor corner {@code (14.70, 71.00, 12.70)}:
+     * leftmost edge {@code -363.75°} ({@code -3.75°}, South) through West ({@code +90°}, open plaza)
+     * to rightmost edge {@code -177.00°} ({@code +183.00°}, North). Anything behind the +X booth wall
+     * ({@code (-177.00°, -3.75°)}) is strictly excluded.
+     */
+    private static boolean isWithinFallenBoothArc(final Player bot, final Location aimPoint) {
+        if (bot == null || aimPoint == null) {
+            return false;
+        }
+        final Location eye = bot.getEyeLocation();
+        final Vector diff = aimPoint.toVector().subtract(eye.toVector());
+        if (diff.lengthSquared() < 0.04) {
+            return true;
+        }
+        final Location dirLoc = eye.clone();
+        dirLoc.setDirection(diff);
+        float yaw = dirLoc.getYaw();
+        while (yaw > 180.0f) yaw -= 360.0f;
+        while (yaw < -180.0f) yaw += 360.0f;
+        return yaw >= -3.75f || yaw <= -177.00f;
+    }
+
+    /**
+     * Target selection when a Grandmaster/Elite bot has fallen off the booth onto the floor:
+     * strictly constrained to the measured booth-floor visual arc {@code [-3.75°, +183°]} AND
+     * the bot's real forward camera FOV (or a mob that just dealt damage so the bot reacts to
+     * where the hit came from), never 360-degree instant-lock ESP.
+     */
+    private LivingEntity selectFallenBoothTarget(final CompanionHandle handle, final Player bot,
+                                                 final GameView view, final boolean instaKill,
+                                                 final long now) {
+        final double halfFovCos = Math.cos(Math.toRadians(fovDegrees(handle.tier()) * 0.5));
+        final Vector lookDir = bot.getLocation().getDirection().setY(0);
+        if (lookDir.lengthSquared() > 0.0001) {
+            lookDir.normalize();
+        }
+        LivingEntity best = null;
+        double bestScore = Double.NEGATIVE_INFINITY;
+        for (final LivingEntity mob : view.liveZombies()) {
+            if (mob == null || !mob.isValid() || mob.isDead()
+                    || !mob.getWorld().equals(bot.getWorld())
+                    || mob.getLocation().distanceSquared(bot.getLocation()) > 32.0 * 32.0
+                    || shouldHoldFireForBlob(mob, bot, view, instaKill)) {
+                continue;
+            }
+            final boolean ignitedCreeper = isIgnitedChargedCreeper(mob);
+            final double dist = bot.getLocation().distance(mob.getLocation());
+            if (ignitedCreeper && edgeDistance(bot, mob) > 4.5) {
+                continue;
+            }
+            final boolean recentAttacker = isRecentAttacker(bot, mob, now);
+            if (!recentAttacker && !isWithinPerception(bot, lookDir, halfFovCos, mob, now)) {
+                continue;
+            }
+            final Location aimPoint = CompanionShotSimulator.findBestAimPoint(
+                    bot, mob, 32.0, 0.35, true);
+            if (aimPoint == null) {
+                continue;
+            }
+            if (!recentAttacker && !isWithinFallenBoothArc(bot, aimPoint)) {
+                continue;
+            }
+            if (isShotBlockedByProtectedBlob(bot, aimPoint, mob, view, instaKill, 1.2)) {
+                continue;
+            }
+            double score = 200.0;
+            if (recentAttacker) {
+                score += 400.0; // Immediately notice & turn toward whoever just damaged us
+            }
+            if (isWorldEnder(mob)) {
+                score = 5000.0;
+            } else if (ignitedCreeper) {
+                score = 4500.0;
+            } else if (isOldOne(mob)) {
+                score = isPaperOldOne(mob) ? 50.0 : 2200.0;
+            } else if (isGiant(mob) || isMiniSpaceBlaster(mob)) {
+                score = 1600.0;
+            } else if (mob.getType() == EntityType.WOLF && view.round() >= 60) {
+                score = 1350.0;
+            } else if (isMoltenZombie(mob) || isFireLord(mob)) {
+                score = 1300.0;
+            } else if (mob.getType() == EntityType.IRON_GOLEM) {
+                score = 1.0;
+            }
+            score -= dist * 16.0;
+            if (dist <= 4.0) {
+                score += 250.0;
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                best = mob;
+            }
+        }
+        return best;
+    }
+
+    private void observeIncomingDamage(final Player bot, final long now) {
+        if (bot == null) {
+            return;
+        }
+        final EntityDamageEvent ev = bot.getLastDamageCause();
+        if (ev == null) {
+            return;
+        }
+        final RecentDamageMemory prev = recentDamageByBot.get(bot.getUniqueId());
+        if (prev != null && prev.lastEventRef() == ev) {
+            return;
+        }
+        LivingEntity attacker = null;
+        if (ev instanceof EntityDamageByEntityEvent byEntity) {
+            if (byEntity.getDamager() instanceof LivingEntity living) {
+                attacker = living;
+            } else if (byEntity.getDamager() instanceof Projectile proj
+                    && proj.getShooter() instanceof LivingEntity shooter) {
+                attacker = shooter;
+            }
+        }
+        if (attacker != null && attacker.isValid() && !attacker.isDead()
+                && !attacker.getUniqueId().equals(bot.getUniqueId())) {
+            recentDamageByBot.put(bot.getUniqueId(), new RecentDamageMemory(
+                    attacker.getUniqueId(), attacker.getLocation().clone(), now + 2_500L, ev));
+        }
+    }
+
+    private boolean isRecentAttacker(final Player bot, final LivingEntity mob, final long now) {
+        if (bot == null || mob == null) {
+            return false;
+        }
+        final RecentDamageMemory mem = recentDamageByBot.get(bot.getUniqueId());
+        return mem != null && now <= mem.untilMillis() && mob.getUniqueId().equals(mem.attackerId());
     }
 
     /**
@@ -4408,6 +4566,7 @@ public final class CompanionBrain {
         final boolean isHighOrExtreme = handle.tier() == CompanionTier.EXTREME
                 || handle.tier() == CompanionTier.HIGH;
         final boolean protectBlobs = respectsBlobFarming(handle, view.round());
+        final long now = System.currentTimeMillis();
         final List<LivingEntity> candidates = view.liveZombies().stream()
                 .filter(e -> e != null && e.isValid() && !e.isDead()
                         && e.getWorld().equals(bot.getWorld()))
@@ -4415,7 +4574,7 @@ public final class CompanionBrain {
                 .filter(e -> bot.hasLineOfSight(e)
                         || (isHighOrExtreme && isCubeBlob(e)
                         && CompanionShotSimulator.findBestAimPoint(bot, e, 32.0, 0.35, false) != null))
-                .filter(e -> isWithinPerception(bot, lookDir, halfFovCos, e))
+                .filter(e -> isWithinPerception(bot, lookDir, halfFovCos, e, now))
                 .filter(e -> !protectBlobs || !shouldHoldFireForBlob(e, bot, view, instaKill))
                 .filter(e -> !protectBlobs || !isShotBlockedByProtectedBlob(bot,
                         e.getLocation().add(0.0, e.getHeight() * 0.55, 0.0), e, view, instaKill, 1.2))
@@ -4459,10 +4618,14 @@ public final class CompanionBrain {
     }
 
     private boolean isWithinPerception(final Player bot, final Vector lookDir,
-                                       final double halfFovCos, final LivingEntity mob) {
+                                       final double halfFovCos, final LivingEntity mob,
+                                       final long now) {
+        if (isRecentAttacker(bot, mob, now)) {
+            return true; // Felt damage from this mob -> aware of where the attack came from!
+        }
         final double distSq = mob.getLocation().distanceSquared(bot.getLocation());
-        if (distSq <= HEARING_RADIUS * HEARING_RADIUS) {
-            return true; // Close enough to hear/sense behind
+        if (distSq <= 2.2 * 2.2) {
+            return true; // Physical body-bump melee contact only (no 5.5m 360-degree radar)
         }
         final Vector toMob = mob.getLocation().toVector()
                 .subtract(bot.getLocation().toVector()).setY(0);
@@ -4476,9 +4639,9 @@ public final class CompanionBrain {
     private double fovDegrees(final CompanionTier tier) {
         return switch (tier) {
             case LOW -> 85.0;
-            case MID -> 105.0;
-            case HIGH -> 125.0;
-            case EXTREME -> 150.0;
+            case MID -> 95.0;
+            case HIGH -> 105.0;
+            case EXTREME -> 110.0;
         };
     }
 
