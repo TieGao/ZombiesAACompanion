@@ -878,9 +878,11 @@ public final class CompanionDebugGui implements Listener {
         final int page = state.page;
         final boolean zh = TextLang.isChinese(lang);
 
-        // Fill Rows 1..5 with filler glass
+        // Fill Rows 1..5 with filler glass (hide_tooltip = true)
+        final ItemStack fillerPane = new ItemStack(Material.GRAY_STAINED_GLASS_PANE);
+        CompanionMenu.hideTooltip(fillerPane);
         for (int slot = 0; slot < HOTBAR_ROW_START; slot++) {
-            menu.setItem(slot, menuItem(Material.GRAY_STAINED_GLASS_PANE, Component.text(" "), List.of()));
+            menu.setItem(slot, fillerPane.clone());
         }
 
         // Row 1: Target info + Category tabs + Page info
