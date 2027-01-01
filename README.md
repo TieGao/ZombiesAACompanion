@@ -12,15 +12,15 @@ ZombiesAA 的服务端 AI 陪玩拓展插件。主体代码全部在这里；`Zo
 git clone https://github.com/TieGao/ZombiesAA.git plugin
 git clone https://github.com/TieGao/ZombiesAACompanion.git ZombiesAACompanion
 (cd plugin && mvn -DskipTests package)
-(cd ZombiesAACompanion && mvn -DskipTests package)   # -> target/ZombiesAACompanion-0.5.0.jar
+(cd ZombiesAACompanion && mvn -DskipTests package)   # -> target/ZombiesAACompanion-1.0.0.jar
 ```
 
-`pom.xml` 通过 `../plugin/target/ZombiesAA-0.5.0.jar` 引用主插件，因此必须先构建主插件。离线环境可用 `mvn -o -q -DskipTests compile` 后再 `jar --create --file target/ZombiesAACompanion-0.5.0.jar -C target/classes .` 打包；在工作区中也可直接运行 `..\scripts\build-plugin.ps1`（会先主插件后本插件，并把 jar 复制到 `dist/`）。
+`pom.xml` 通过 `../plugin/target/ZombiesAA-1.0.0.jar` 引用主插件，因此必须先构建主插件。离线环境可用 `mvn -o -q -DskipTests compile` 后再 `jar --create --file target/ZombiesAACompanion-1.0.0.jar -C target/classes .` 打包；在工作区中也可直接运行 `..\scripts\build-plugin.ps1`（会先主插件后本插件，并把 jar 复制到 `dist/`）。
 
 ## 安装
 
 1. 服务器安装并启用 `ZombiesAA` 与 `BetterStresstestbots`（Apache-2.0，本插件不打包它）。
-2. 将 `ZombiesAACompanion-0.5.0.jar` 放进 `plugins/`。
+2. 将 `ZombiesAACompanion-1.0.0.jar` 放进 `plugins/`。
 3. 启动后编辑 `plugins/ZombiesAACompanion/config.yml`；当前默认仅启用 1 号槽（EXTREME 宗师档），2/3 号槽默认关闭。
 
 ## 命令

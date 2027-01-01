@@ -5,7 +5,7 @@
 
     <groupId>io.github.zombiesaa</groupId>
     <artifactId>zombies-aa-companion</artifactId>
-    <version>0.5.0</version>
+    <version>1.0.0</version>
     <packaging>jar</packaging>
     <name>ZombiesAACompanion</name>
 
@@ -37,9 +37,9 @@
         <dependency>
             <groupId>io.github.zombiesaa</groupId>
             <artifactId>zombies-aa</artifactId>
-            <version>0.5.0</version>
+            <version>1.0.0</version>
             <scope>system</scope>
-            <systemPath>${project.basedir}/../plugin/target/ZombiesAA-0.5.0.jar</systemPath>
+            <systemPath>${project.basedir}/../plugin/target/ZombiesAA-1.0.0.jar</systemPath>
         </dependency>
     </dependencies>
 
