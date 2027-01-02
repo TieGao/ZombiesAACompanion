@@ -7,6 +7,7 @@ import io.github.zombiesaa.core.content.SkillType;
 import io.github.zombiesaa.core.content.WeaponFamily;
 import io.github.zombiesaa.core.content.WeaponType;
 import io.github.zombiesaa.core.session.GamePlayer;
+import io.github.zombiesaa.core.session.WeaponState;
 import io.github.zombiesaa.map.BlockPos;
 import io.github.zombiesaa.map.ComponentDefinition;
 import net.kyori.adventure.text.Component;
@@ -333,10 +334,19 @@ final class CompanionLuckyChestHelper {
             }
             return bot.getInventory().getHeldItemSlot();
         }
-        // Duplicate owned firearm: switch to that weapon's hotbar slot and claim to refill full ammo!
+        // Duplicate owned firearm: only claim to refill if remaining ammo is BELOW 70%!
+        // If ammo is full or remaining >= 70% (missing < 30%), treat as a waste of time and skip!
         for (int slot = 1; slot <= 3; slot++) {
             final WeaponType existing = actions.weaponOf(bot.getInventory().getItem(slot));
             if (existing != null && existing.getFamily() == rewardFamily) {
+                final WeaponState ws = gp != null ? gp.getWeapon(existing) : null;
+                final int maxTotal = existing.getMagazineSize() + existing.getReserveAmmo();
+                if (ws != null && maxTotal > 0) {
+                    final int currentTotal = ws.getAmmoInMagazine() + ws.getReserveAmmo();
+                    if (currentTotal * 100 >= maxTotal * 70) {
+                        return -1;
+                    }
+                }
                 return slot;
             }
         }
