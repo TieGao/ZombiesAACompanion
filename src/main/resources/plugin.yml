@@ -3,9 +3,8 @@ version: '1.0.0'
 main: io.github.zombiesaa.companion.ZombiesAACompanionPlugin
 api-version: '26.1'
 author: HypixelZombies Archive
-description: Server-side AI companions for ZombiesAA (optional extension).
-depend: [ZombiesAA]
-softdepend: [BetterStresstestbots]
+description: Server-side AI companions for ZombiesAA (requires ZombiesAA and BetterStresstestbots).
+depend: [ZombiesAA, BetterStresstestbots]
 commands:
   zcompanion:
     description: Configure and control AI companions

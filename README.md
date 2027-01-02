@@ -19,7 +19,7 @@ git clone https://github.com/TieGao/ZombiesAACompanion.git ZombiesAACompanion
 
 ## 安装
 
-1. 服务器安装并启用 `ZombiesAA` 与 `BetterStresstestbots`（Apache-2.0，本插件不打包它）。
+1. 服务器必须安装并启用 `ZombiesAA` 与 `BetterStresstestbots`（Apache-2.0，本插件不打包它）。`plugin.yml` 已把两者写成 `depend` 硬依赖：缺少任意一个时本插件不会加载（启动日志会明确提示缺失依赖），避免进游戏后陪玩菜单只读或没有陪玩。
 2. 将 `ZombiesAACompanion-1.0.0.jar` 放进 `plugins/`。
 3. 启动后编辑 `plugins/ZombiesAACompanion/config.yml`；当前默认仅启用 1 号槽（EXTREME 宗师档），2/3 号槽默认关闭。
 
@@ -46,7 +46,7 @@ git clone https://github.com/TieGao/ZombiesAACompanion.git ZombiesAACompanion
 
 `BetterStressBotsContainer` 通过反射使用 Better StressBots 2.0.2 的
 `me.micahcode.betterstresstestbots.nms.FakePlayerFactory.create(String, Location, Logger)`。
-容器缺失时插件仍可启用，菜单显示“未检测到 Better StressBots”，普通真人对局不受影响。
+因为 `BetterStresstestbots` 已是硬依赖，正常情况下容器一定存在；缺少它时 Paper 会因依赖缺失拒绝加载本插件（启动日志可见 “UnknownDependencyException” 或缺失依赖提示），不会出现“进去了但没有陪玩”的状态。
 
 ## 走位与躲避（2026-12-27 调参）
 
