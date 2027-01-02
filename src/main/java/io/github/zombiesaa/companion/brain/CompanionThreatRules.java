@@ -61,9 +61,21 @@ final class CompanionThreatRules {
     static final double GIANT_SAFE_ANCHOR_Y = 71.0;
     static final double GIANT_SAFE_ANCHOR_Z = 24.5;
     private static volatile boolean speedrunModeEnabled = false;
+    /** Round number in which a bot started shooting an economy Blob (harvest phase). */
+    private static volatile int blobHarvestStartedRound = -1;
 
     static void setSpeedrunModeEnabled(final boolean enabled) {
         speedrunModeEnabled = enabled;
+    }
+
+    static void markBlobHarvestStarted(final int round) {
+        if (round > 0) {
+            blobHarvestStartedRound = round;
+        }
+    }
+
+    static void resetBlobHarvest() {
+        blobHarvestStartedRound = -1;
     }
 
     private CompanionThreatRules() {
@@ -400,10 +412,14 @@ final class CompanionThreatRules {
             // Speedrun mode: shoot Blobs once they reach ~size 3 (NBT Size 3 / API size 4) to save time!
             return apiSize < 4;
         }
-        if (mob.getType() == EntityType.MAGMA_CUBE || mob instanceof MagmaCube) {
-            return apiSize < 10;
+        final int maxApiSize = (mob.getType() == EntityType.MAGMA_CUBE || mob instanceof MagmaCube)
+                ? 10 : 9;
+        // Once harvesting has begun this round (a bot fired at a Blob), allow harvesting nearly
+        // full-grown Blobs (max - 2..3) for smooth eco clearing, while still skipping clearly small ones!
+        if (view != null && view.round() > 0 && view.round() == blobHarvestStartedRound) {
+            return apiSize < (maxApiSize - 3);
         }
-        return apiSize < 9;
+        return apiSize < maxApiSize;
     }
 
     static boolean isProtectedBlob(final LivingEntity mob, final GameView view, final boolean instaKill) {

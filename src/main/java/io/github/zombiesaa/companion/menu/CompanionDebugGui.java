@@ -86,7 +86,8 @@ public final class CompanionDebugGui implements Listener {
             PowerUpType.values().length,
             ArmorTier.values().length,
             SkillType.values().length,
-            UtilityAction.values().length);
+            UtilityAction.values().length,
+            3);
 
     private final CompanionManager manager;
     private final GameManager game;
@@ -635,6 +636,7 @@ public final class CompanionDebugGui implements Listener {
                     handleUtility(viewer, target, targetGp, UtilityAction.values()[index]);
                 }
             }
+            case RNG -> handleRngLuck(viewer, target, targetGp, index, left, right, shift);
         }
     }
 
@@ -954,6 +956,10 @@ public final class CompanionDebugGui implements Listener {
         lore.add(Component.text((zh ? "金币：" : "Gold: ") + gp.getGold(), NamedTextColor.GOLD));
         lore.add(Component.text((zh ? "血量：" : "HP: ") + String.format(Locale.ROOT, "%.1f", target.getHealth()),
                 NamedTextColor.RED));
+        final int pLuck = gp.getLuckyChestLuck();
+        lore.add(Component.text((zh ? "个人 Luck：" : "Personal Luck: ")
+                + (pLuck > 0 ? "+" + pLuck : Integer.toString(pLuck)),
+                pLuck > 0 ? NamedTextColor.GREEN : (pLuck < 0 ? NamedTextColor.RED : NamedTextColor.GRAY)));
         if (handle != null) {
             final String role = handle.isSupportHealer() ? (zh ? "奶妈位" : "Healer")
                     : (handle.isEconomyYielding() ? (zh ? "让利中" : "Yielding") : (zh ? "输出位" : "DPS"));
@@ -983,6 +989,7 @@ public final class CompanionDebugGui implements Listener {
             case ARMOR -> Material.DIAMOND_CHESTPLATE;
             case SKILLS -> Material.BLAZE_ROD;
             case UTILITY -> Material.REPEATER;
+            case RNG -> Material.RABBIT_FOOT;
         };
         final String name = switch (cat) {
             case WEAPONS -> zh ? "武器" : "Weapons";
@@ -991,6 +998,7 @@ public final class CompanionDebugGui implements Listener {
             case ARMOR -> zh ? "护甲" : "Armor";
             case SKILLS -> zh ? "技能" : "Skills";
             case UTILITY -> zh ? "工具 & AI" : "Utility & AI";
+            case RNG -> zh ? "个人 Luck" : "Personal Luck";
         };
         return menuItem(mat,
                 Component.text(name, selected ? NamedTextColor.GOLD : NamedTextColor.WHITE),
@@ -1150,6 +1158,90 @@ public final class CompanionDebugGui implements Listener {
                         lore);
             }
             case UTILITY -> utilityItem(UtilityAction.values()[index], target, gp, zh);
+            case RNG -> rngLuckItem(index, target, gp, zh);
+        };
+    }
+
+    private void handleRngLuck(final Player viewer, final Player target, final GamePlayer targetGp,
+                               final int index, final boolean left, final boolean right, final boolean shift) {
+        switch (index) {
+            case 0 -> {
+                final int step = shift ? 25 : 10;
+                final int delta = left ? step : -step;
+                targetGp.addLuckyChestLuck(delta);
+                final int nowLuck = targetGp.getLuckyChestLuck();
+                viewer.playSound(viewer.getLocation(), Sound.BLOCK_NOTE_BLOCK_PLING, 0.6f,
+                        delta > 0 ? 1.45f : 0.7f);
+                toast(viewer, nowLuck >= 0 ? NamedTextColor.GREEN : NamedTextColor.RED,
+                        target.getName() + " Personal Luck: " + (nowLuck > 0 ? "+" + nowLuck : nowLuck),
+                        target.getName() + " 个人 Luck：" + (nowLuck > 0 ? "+" + nowLuck : nowLuck));
+            }
+            case 1 -> {
+                if (left) {
+                    targetGp.setLuckyChestLuck(0);
+                    viewer.playSound(viewer.getLocation(), Sound.BLOCK_NOTE_BLOCK_PLING, 0.6f, 1.0f);
+                    toast(viewer, NamedTextColor.YELLOW,
+                            target.getName() + " Personal Luck reset to 0.",
+                            target.getName() + " 个人 Luck 已重置为 0。");
+                }
+            }
+            case 2 -> {
+                if (left) {
+                    game.sendDebugRngInfo(viewer);
+                    viewer.playSound(viewer.getLocation(), Sound.UI_BUTTON_CLICK, 0.55f, 1.2f);
+                }
+            }
+            default -> { }
+        }
+    }
+
+    private ItemStack rngLuckItem(final int index, final Player target,
+                                  final GamePlayer gp, final boolean zh) {
+        final GameSession session = game.currentSession();
+        final int personal = gp.getLuckyChestLuck();
+        final int global = session == null ? 0 : session.getGlobalLuckyChestLuck();
+        final int effective = Math.max(-100, Math.min(100, personal + global));
+        final String pStr = personal > 0 ? "+" + personal : Integer.toString(personal);
+        final String gStr = global > 0 ? "+" + global : Integer.toString(global);
+        final String eStr = effective > 0 ? "+" + effective : Integer.toString(effective);
+        return switch (index) {
+            case 0 -> menuItem(Material.RABBIT_FOOT,
+                    Component.text((zh ? "个人 Luck 加成：" : "Personal Luck: ") + pStr,
+                            personal > 0 ? NamedTextColor.GREEN
+                                    : (personal < 0 ? NamedTextColor.RED : NamedTextColor.YELLOW)),
+                    List.of(
+                            Component.text((zh ? "目标：" : "Target: ") + target.getName(), NamedTextColor.LIGHT_PURPLE),
+                            Component.text((zh ? "全局 Luck：" : "Global Luck: ") + gStr
+                                    + (zh ? " | 总计生效：" : " | Effective: ") + eStr, NamedTextColor.AQUA),
+                            Component.text(zh ? "高正数 Luck 显著帮助凑齐四件套、避免重复；"
+                                    : "High positive Luck favors missing 4-piece kit & avoids dupes;",
+                                    NamedTextColor.GRAY),
+                            Component.text(zh ? "负数 Luck 会提高垃圾和重复物品概率。"
+                                    : "Negative Luck increases junk & duplicate odds.", NamedTextColor.GRAY),
+                            Component.empty(),
+                            Component.text(zh ? "左键 +10 / Shift+左键 +25" : "Left +10 / Shift+Left +25",
+                                    NamedTextColor.GREEN),
+                            Component.text(zh ? "右键 -10 / Shift+右键 -25" : "Right -10 / Shift+Right -25",
+                                    NamedTextColor.RED)));
+            case 1 -> menuItem(Material.MILK_BUCKET,
+                    Component.text(zh ? "重置个人 Luck 为 0" : "Reset Personal Luck to 0", NamedTextColor.YELLOW),
+                    List.of(
+                            Component.text((zh ? "当前个人 Luck：" : "Current Personal Luck: ") + pStr,
+                                    NamedTextColor.GRAY),
+                            Component.text(zh ? "左键：清零该玩家/陪玩的个人 Luck"
+                                    : "Left-click: reset personal Luck to 0", NamedTextColor.GREEN)));
+            default -> menuItem(Material.COMPASS,
+                    Component.text(zh ? "RNG 与全局说明" : "RNG & Global Info", NamedTextColor.GOLD),
+                    List.of(
+                            Component.text((zh ? "RNG 修正开关：" : "RNG Correction: ")
+                                    + (session != null && session.getGameplayOptions().luckyChestRngCorrection()
+                                            ? (zh ? "开启" : "ON") : (zh ? "关闭" : "OFF")),
+                                    NamedTextColor.AQUA),
+                            Component.text(zh ? "全局下一抽物品与全局 Luck 请在 /zbgui 修改。"
+                                    : "Modify global next roll & global Luck in /zbgui.", NamedTextColor.GRAY),
+                            Component.empty(),
+                            Component.text(zh ? "左键：在聊天栏打印完整 /zb debug RNG 信息"
+                                    : "Left-click: print full /zb debug RNG info", NamedTextColor.YELLOW)));
         };
     }
 
