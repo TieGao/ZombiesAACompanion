@@ -86,7 +86,8 @@ public final class CompanionDebugGui implements Listener {
             PowerUpType.values().length,
             ArmorTier.values().length,
             SkillType.values().length,
-            UtilityAction.values().length);
+            UtilityAction.values().length,
+            1); // RNG overview (read-only in the companion debug panel)
 
     private final CompanionManager manager;
     private final GameManager game;
@@ -635,6 +636,9 @@ public final class CompanionDebugGui implements Listener {
                     handleUtility(viewer, target, targetGp, UtilityAction.values()[index]);
                 }
             }
+            case RNG -> {
+                // Read-only overview in the companion debug panel; RNG mutations stay in /zgui.
+            }
         }
     }
 
@@ -983,6 +987,7 @@ public final class CompanionDebugGui implements Listener {
             case ARMOR -> Material.DIAMOND_CHESTPLATE;
             case SKILLS -> Material.BLAZE_ROD;
             case UTILITY -> Material.REPEATER;
+            case RNG -> Material.RABBIT_FOOT;
         };
         final String name = switch (cat) {
             case WEAPONS -> zh ? "武器" : "Weapons";
@@ -991,6 +996,7 @@ public final class CompanionDebugGui implements Listener {
             case ARMOR -> zh ? "护甲" : "Armor";
             case SKILLS -> zh ? "技能" : "Skills";
             case UTILITY -> zh ? "工具 & AI" : "Utility & AI";
+            case RNG -> zh ? "RNG 与幸运" : "RNG & Luck";
         };
         return menuItem(mat,
                 Component.text(name, selected ? NamedTextColor.GOLD : NamedTextColor.WHITE),
@@ -1150,7 +1156,32 @@ public final class CompanionDebugGui implements Listener {
                         lore);
             }
             case UTILITY -> utilityItem(UtilityAction.values()[index], target, gp, zh);
+            case RNG -> rngInfoItem(index, gp, zh);
         };
+    }
+
+    /** Read-only RNG overview mirroring the /zgui RNG tab; mutations stay in the game menu. */
+    private ItemStack rngInfoItem(final int index, final GamePlayer gp, final boolean zh) {
+        if (index != 0) {
+            return null;
+        }
+        final GameSession session = game.currentSession();
+        if (session == null) {
+            return null;
+        }
+        final List<Component> lore = new ArrayList<>();
+        lore.add(Component.text((zh ? "全局 Luck：" : "Global Luck: ") + session.getGlobalLuckyChestLuck(),
+                NamedTextColor.YELLOW));
+        lore.add(Component.text((zh ? "目标个人 Luck：" : "Target Luck: ") + gp.getLuckyChestLuck(),
+                NamedTextColor.AQUA));
+        lore.add(Component.text((zh ? "RNG 修正：" : "RNG Correction: ")
+                + (session.getGameplayOptions().luckyChestRngCorrection()
+                ? (zh ? "开启" : "ON") : (zh ? "关闭" : "OFF")), NamedTextColor.GRAY));
+        lore.add(Component.empty());
+        lore.add(Component.text(zh ? "完整 RNG 信息与调整请使用 /zgui 的 RNG 页"
+                : "Use the RNG tab in /zgui for full RNG info and controls", NamedTextColor.DARK_GRAY));
+        return menuItem(Material.COMPASS,
+                Component.text(zh ? "RNG 信息总览" : "RNG Overview", NamedTextColor.GOLD), lore);
     }
 
     private ItemStack utilityItem(final UtilityAction action, final Player target,
